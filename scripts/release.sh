@@ -16,7 +16,8 @@ UPLOAD_BRANCH="_prebuilt-${TAG}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-echo "==> [1/5] Building & signing release archive Gecko-${TAG}-macos-arm64.zip..."
+echo "==> [1/5] Updating Info.plist to ${VERSION} & building Gecko-${TAG}-macos-arm64.zip..."
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "$ROOT_DIR/Resources/Info.plist"
 GECKO_NO_INSTALL=1 ./scripts/bundle-app.sh release
 strip -x dist/Gecko.app/Contents/MacOS/Gecko dist/Gecko.app/Contents/MacOS/vision_ocr
 codesign --force --deep --sign - --identifier "com.gecko.snipaste" dist/Gecko.app

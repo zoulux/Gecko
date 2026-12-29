@@ -70,7 +70,7 @@ swiftc -O -swift-version 5 -target arm64-apple-macosx15.0 \
 echo "==> [3/4] Applying stable ad-hoc codesign (com.gecko.snipaste)..."
 codesign --force --deep --sign - --identifier "com.gecko.snipaste" "$APP_BUNDLE"
 
-if [[ "${GECKO_NO_INSTALL:-0}" != "1" ]]; then
+if [[ "${GECKO_INSTALL:-0}" == "1" && "${GECKO_NO_INSTALL:-0}" != "1" ]]; then
     INSTALL_DIR="/Applications"
     if [[ ! -w "$INSTALL_DIR" ]]; then
         INSTALL_DIR="$HOME/Applications"
@@ -79,7 +79,7 @@ if [[ "${GECKO_NO_INSTALL:-0}" != "1" ]]; then
     DEST_BUNDLE="$INSTALL_DIR/$APP_NAME.app"
     rm -rf "$DEST_BUNDLE"
     mv "$APP_BUNDLE" "$DEST_BUNDLE"
-    echo "==> [4/4] Moved $APP_NAME.app to Applications: $DEST_BUNDLE"
+    echo "==> [4/4] Installed $APP_NAME.app to Applications: $DEST_BUNDLE"
 else
     echo "==> [4/4] Gecko.app ready at: $APP_BUNDLE"
 fi

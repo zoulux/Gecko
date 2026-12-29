@@ -1,4 +1,4 @@
-.PHONY: build debug app test run clean
+.PHONY: build debug app install test run clean
 
 build: app
 
@@ -10,12 +10,16 @@ app:
 	chmod +x scripts/bundle-app.sh scripts/vision_ocr.swift
 	./scripts/bundle-app.sh release
 
+install:
+	chmod +x scripts/bundle-app.sh scripts/vision_ocr.swift
+	GECKO_INSTALL=1 ./scripts/bundle-app.sh release
+
 debug:
 	chmod +x scripts/bundle-app.sh scripts/vision_ocr.swift
 	./scripts/bundle-app.sh debug
 
 run: app
-	open /Applications/Gecko.app
+	GECKO_DISABLE_AUTO_MOVE=1 open dist/Gecko.app
 
 clean:
 	rm -rf .build dist
