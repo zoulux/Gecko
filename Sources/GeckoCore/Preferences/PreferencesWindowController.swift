@@ -1420,6 +1420,10 @@ struct PreferencesRootView: View {
 
     // MARK: - 8. 关于 Tab / About Tab
 
+    private var appShortVersion: String {
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.1"
+    }
+
     private var aboutTabView: some View {
         VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 12) {
@@ -1430,7 +1434,7 @@ struct PreferencesRootView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(tr("Gecko 截图、贴图与录屏工具", "Gecko Snip, Pin & Screen Recorder"))
                         .font(.system(size: 16, weight: .bold))
-                    Text(tr("版本 1.0.0 · macOS 原生 Swift + AppKit + ScreenCaptureKit + Vision + Translation", "Version 1.0.0 · Native macOS Swift + AppKit + ScreenCaptureKit + Vision + Translation"))
+                    Text(tr("版本 \(appShortVersion) · macOS 原生 Swift + AppKit + ScreenCaptureKit + Vision + Translation", "Version \(appShortVersion) · Native macOS Swift + AppKit + ScreenCaptureKit + Vision + Translation"))
                         .font(.system(size: 12))
                         .foregroundColor(.secondary)
                 }
