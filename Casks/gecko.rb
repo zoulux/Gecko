@@ -17,8 +17,15 @@ cask "gecko" do
 
   app "Gecko.app"
 
-  postflight_steps do
-    run "/usr/bin/xattr", args: ["-cr", "#{appdir}/Gecko.app"]
+  app_target = "#{appdir}/Gecko.app"
+  if respond_to?(:postflight_steps)
+    postflight_steps do
+      run "/usr/bin/xattr", args: ["-cr", app_target]
+    end
+  else
+    postflight do
+      system_command "/usr/bin/xattr", args: ["-cr", app_target], sudo: false
+    end
   end
 
   zap trash: [
