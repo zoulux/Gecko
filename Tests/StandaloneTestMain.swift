@@ -1431,7 +1431,50 @@ func runAllTests() async throws {
         expect(!ocrVM.isLoading, "Final OCR run after 30 rapid re-trigger/cancel cycles settled cleanly")
         expect(ocrVM.recognizedText.contains("Gecko") || ocrVM.recognizedText.contains("104"), "Final OCR run preserved exact latest generation result ('\(ocrVM.recognizedText)')")
 
-        print("✅ [PASS] 10/10 暴力稳定性压力测试 (5000帧 CoreText 放大镜 + 120轮高频截图/快捷键风暴 + 80张高频贴图变换 + 30次并发 OCR 取消)")
+        // Phase E: Toolbar Below / Above Tight Docking & Upward Sub-Bar Unfolding Verification
+        let tbVM = SnipToolbarViewModel()
+        let tbWin = SnipToolbarWindow(viewModel: tbVM)
+        defer {
+            tbWin.contentView = nil
+            tbWin.close()
+        }
+        let fullScreen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+
+        // 1. Normal mid-screen selection -> docks tightly below, Row 1 top (`maxY`) stays motionless on sub-bar unfold
+        let midSel = NSRect(x: 300, y: 300, width: 400, height: 300)
+        tbWin.reposition(near: midSel, on: fullScreen)
+        let belowCollapsedFrame = tbWin.frame
+        expect(!tbVM.isDockedAboveSelection, "Mid-screen selection docks toolbar below")
+        expect(abs(belowCollapsedFrame.maxY - (midSel.minY - 2)) <= 1.5, "Below-docked toolbar hugs selection bottom (maxY=\(belowCollapsedFrame.maxY), expected \(midSel.minY - 2))")
+        tbVM.selectSlot(.shapes)
+        tbWin.reposition(near: midSel, on: fullScreen)
+        let belowExpandedFrame = tbWin.frame
+        expect(belowExpandedFrame.height > belowCollapsedFrame.height + 20, "Below-docked toolbar expands height for style sub-bar")
+        expect(abs(belowExpandedFrame.maxY - belowCollapsedFrame.maxY) <= 1.0, "Below-docked Row 1 top stays motionless when sub-bar unfolds downward")
+        tbVM.clearActiveDrawingTool()
+
+        // 2. Bottom-of-screen narrow selection (377x377 at y=6 — exact reproduction of user screenshot!)
+        let bottomNarrowSel = NSRect(x: 350, y: 6, width: 377, height: 377)
+        tbWin.reposition(near: bottomNarrowSel, on: fullScreen)
+        let aboveNarrowCollapsed = tbWin.frame
+        expect(tbVM.isDockedAboveSelection, "Bottom-edge selection docks toolbar above")
+        // Previously `minY` was `383 + 90 = 473` (huge 90pt gap!); now `383 + 28 = 411` (~4pt above the 377x377 badge!)
+        expect(abs(aboveNarrowCollapsed.minY - (bottomNarrowSel.maxY + 28)) <= 1.5, "Above-docked narrow toolbar sits tightly ~4pt above W×H badge without 90pt gap (minY=\(aboveNarrowCollapsed.minY))")
+        tbVM.selectSlot(.shapes)
+        tbWin.reposition(near: bottomNarrowSel, on: fullScreen)
+        let aboveNarrowExpanded = tbWin.frame
+        expect(aboveNarrowExpanded.height > aboveNarrowCollapsed.height + 20, "Above-docked toolbar unfolds style sub-bar upward")
+        expect(abs(aboveNarrowExpanded.minY - aboveNarrowCollapsed.minY) <= 1.0, "Above-docked Row 1 bottom stays 100% motionless when sub-bar unfolds upward")
+        tbVM.clearActiveDrawingTool()
+
+        // 3. Bottom-of-screen wide selection (800x377 at y=6 — zero horizontal overlap with top-left W×H badge)
+        let bottomWideSel = NSRect(x: 200, y: 6, width: 800, height: 377)
+        tbWin.reposition(near: bottomWideSel, on: fullScreen)
+        let aboveWideCollapsed = tbWin.frame
+        expect(tbVM.isDockedAboveSelection, "Bottom-edge wide selection docks toolbar above")
+        expect(abs(aboveWideCollapsed.minY - bottomWideSel.maxY) <= 1.5, "Above-docked wide toolbar hugs selection top flush with W×H badge (minY=\(aboveWideCollapsed.minY))")
+
+        print("✅ [PASS] 10/10 暴力稳定性压力测试 (5000帧 CoreText 放大镜 + 120轮高频截图/快捷键风暴 + 80张高频贴图变换 + 工具栏上下紧贴停靠测试)")
     }
 
     print("\n🎉 All 10 test suites (\(passedChecks) assertions) passed!")

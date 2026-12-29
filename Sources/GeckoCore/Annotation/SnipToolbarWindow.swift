@@ -47,6 +47,9 @@ public final class SnipToolbarViewModel: ObservableObject {
     @Published public var isLongShotBarVisible: Bool = false
     /// Set to `false` for floating Pin secondary annotation toolbars (where screen recording / long-shot don't apply).
     @Published public var allowsScreenRecording: Bool = true
+    /// Automatically set to `true` when docked above the selection (or inside bottom-right of a full-screen selection)
+    /// so primary Row 1 hugs the selection edge and secondary sub-bars unfold UPWARD without pre-reserving empty space!
+    @Published public var isDockedAboveSelection: Bool = false
 
     public var onToolSelected: ((AnnotationToolType?) -> Void)?
     public var onStyleChanged: ((AnnotationStyle) -> Void)?
@@ -464,49 +467,230 @@ struct SnipToolbarSwiftUIView: View {
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
-            // Row 1: Primary Snipaste Toolbar
-            // [形状] [折线/箭头] [画笔] [记号笔] [马赛克] [T文字] [橡皮擦] | [↶] [↷] | [录屏] [OCR] [✕] [📌] [💾] [❐]
-            HStack(spacing: 4) {
-                slotButton(.shapes, glyph: .shapes, help: slotTooltip(tr("矩形 / 椭圆 / 序号 (Tab 切换)", "Rectangle / Ellipse / Counter (Tab)"), tool: vm.lastShapeSubTool))
-                slotButton(.lineArrow, glyph: .lineArrow, help: slotTooltip(tr("折线 / 箭头 (Tab 切换)", "Line / Arrow (Tab)"), tool: vm.lastLineSubTool))
-                slotButton(.pencil, glyph: .pencil, help: slotTooltip(tr("画笔", "Pencil"), tool: .pencil))
-                slotButton(.marker, glyph: .marker, help: slotTooltip(tr("记号笔", "Marker pen"), tool: .marker))
-                slotButton(.mosaic, glyph: .mosaic, help: slotTooltip(tr("马赛克 / 高斯模糊 (Tab 切换)", "Mosaic / Blur (Tab)"), tool: .mosaic))
-                slotButton(.text, glyph: .text, help: slotTooltip(tr("文本", "Text"), tool: .text))
-                slotButton(.eraser, glyph: .eraser, help: slotTooltip(tr("橡皮擦", "Eraser"), tool: .eraser))
-
-                toolbarDivider
-
-                actionGlyphButton(.undo, help: tr("撤销 (⌘Z)", "Undo (⌘Z)"), enabled: vm.canUndo) { vm.onUndo?() }
-                actionGlyphButton(.redo, help: tr("重做 (⇧⌘Z)", "Redo (⇧⌘Z)"), enabled: vm.canRedo) { vm.onRedo?() }
-
-                toolbarDivider
-
-                if vm.allowsScreenRecording && prefs.config.enableLongScreenshot {
-                    actionGlyphButton(
-                        .longShot,
-                        help: tr("长截图 / 滚动截屏 (L)", "Long / Scrolling Screenshot (L)"),
-                        isActive: vm.isLongShotBarVisible
-                    ) { vm.onLongShot?() }
-                }
-
-                if vm.allowsScreenRecording && prefs.config.enableVideoRecording {
-                    actionGlyphButton(
-                        .record,
-                        help: tr("展开/收起视频与 GIF 录制栏 (G)", "Toggle Video / GIF Recording Bar (G)"),
-                        isActive: vm.isRecordingBarVisible
-                    ) { vm.onRecord?() }
-                }
-
-                if prefs.config.enableOCR {
-                    actionGlyphButton(.ocr, help: tr("文字 / 二维码识别 (⌘O)", "Extract Text & QR Code (⌘O)")) { vm.onOCR?() }
-                }
-                actionGlyphButton(.cancel, help: tr("退出截屏 (Esc)", "Exit Snip (Esc)")) { vm.onCancel?() }
-                actionGlyphButton(.pin, help: tr("贴到屏幕 (⌘T / F3)", "Pin to Screen (⌘T / F3)")) { vm.onPin?() }
-                actionGlyphButton(.save, help: tr("保存图片 (⌘S) / 快捷保存 (⇧⌘S)", "Save Image (⌘S) / Quick Save (⇧⌘S)")) { vm.onSave?() }
-                actionGlyphButton(.copy, help: tr("复制到剪贴板 (⌘C / Enter)", "Copy to Clipboard (⌘C / Enter)")) { vm.onConfirmCopy?() }
+            if vm.isDockedAboveSelection {
+                secondarySubBars
+                primaryToolbarRow
+            } else {
+                primaryToolbarRow
+                secondarySubBars
             }
-            .padding(.horizontal, 9)
+        }
+        // Padding inside transparent NSPanel so borders & drop shadows are NEVER clipped!
+        .padding(8)
+        .fixedSize(horizontal: true, vertical: true)
+    }
+
+    @ViewBuilder
+    private var primaryToolbarRow: some View {
+        // Row 1: Primary Snipaste Toolbar
+        // [形状] [折线/箭头] [画笔] [记号笔] [马赛克] [T文字] [橡皮擦] | [↶] [↷] | [长截图] [录屏] [OCR] [✕] [📌] [💾] [❐]
+        HStack(spacing: 4) {
+            slotButton(.shapes, glyph: .shapes, help: slotTooltip(tr("矩形 / 椭圆 / 序号 (Tab 切换)", "Rectangle / Ellipse / Counter (Tab)"), tool: vm.lastShapeSubTool))
+            slotButton(.lineArrow, glyph: .lineArrow, help: slotTooltip(tr("折线 / 箭头 (Tab 切换)", "Line / Arrow (Tab)"), tool: vm.lastLineSubTool))
+            slotButton(.pencil, glyph: .pencil, help: slotTooltip(tr("画笔", "Pencil"), tool: .pencil))
+            slotButton(.marker, glyph: .marker, help: slotTooltip(tr("记号笔", "Marker pen"), tool: .marker))
+            slotButton(.mosaic, glyph: .mosaic, help: slotTooltip(tr("马赛克 / 高斯模糊 (Tab 切换)", "Mosaic / Blur (Tab)"), tool: .mosaic))
+            slotButton(.text, glyph: .text, help: slotTooltip(tr("文本", "Text"), tool: .text))
+            slotButton(.eraser, glyph: .eraser, help: slotTooltip(tr("橡皮擦", "Eraser"), tool: .eraser))
+
+            toolbarDivider
+
+            actionGlyphButton(.undo, help: tr("撤销 (⌘Z)", "Undo (⌘Z)"), enabled: vm.canUndo) { vm.onUndo?() }
+            actionGlyphButton(.redo, help: tr("重做 (⇧⌘Z)", "Redo (⇧⌘Z)"), enabled: vm.canRedo) { vm.onRedo?() }
+
+            toolbarDivider
+
+            if vm.allowsScreenRecording && prefs.config.enableLongScreenshot {
+                actionGlyphButton(
+                    .longShot,
+                    help: tr("长截图 / 滚动截屏 (L)", "Long / Scrolling Screenshot (L)"),
+                    isActive: vm.isLongShotBarVisible
+                ) { vm.onLongShot?() }
+            }
+
+            if vm.allowsScreenRecording && prefs.config.enableVideoRecording {
+                actionGlyphButton(
+                    .record,
+                    help: tr("展开/收起视频与 GIF 录制栏 (G)", "Toggle Video / GIF Recording Bar (G)"),
+                    isActive: vm.isRecordingBarVisible
+                ) { vm.onRecord?() }
+            }
+
+            if prefs.config.enableOCR {
+                actionGlyphButton(.ocr, help: tr("文字 / 二维码识别 (⌘O)", "Extract Text & QR Code (⌘O)")) { vm.onOCR?() }
+            }
+            actionGlyphButton(.cancel, help: tr("退出截屏 (Esc)", "Exit Snip (Esc)")) { vm.onCancel?() }
+            actionGlyphButton(.pin, help: tr("贴到屏幕 (⌘T / F3)", "Pin to Screen (⌘T / F3)")) { vm.onPin?() }
+            actionGlyphButton(.save, help: tr("保存图片 (⌘S) / 快捷保存 (⇧⌘S)", "Save Image (⌘S) / Quick Save (⇧⌘S)")) { vm.onSave?() }
+            actionGlyphButton(.copy, help: tr("复制到剪贴板 (⌘C / Enter)", "Copy to Clipboard (⌘C / Enter)")) { vm.onConfirmCopy?() }
+        }
+        .padding(.horizontal, 9)
+        .frame(height: 36)
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(Color(red: 0.16, green: 0.165, blue: 0.18).opacity(0.96))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(Color.white.opacity(0.15), lineWidth: 1)
+                )
+        )
+        .shadow(color: .black.opacity(0.40), radius: 5, x: 0, y: 2)
+        .fixedSize(horizontal: true, vertical: true)
+    }
+
+    @ViewBuilder
+    private var secondarySubBars: some View {
+        // Secondary Style Sub-bar (never wraps or clips!)
+        if let tool = vm.activeTool {
+            HStack(spacing: 8) {
+                if tool == .eraser {
+                    Text(tr("橡皮擦", "Eraser"))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(.white.opacity(0.85))
+                        .fixedSize()
+                } else if tool == .rectangle || tool == .ellipse || tool == .counter {
+                    HStack(spacing: 4) {
+                        subToolChip(tr("矩形", "Rect"), type: .rectangle)
+                        subToolChip(tr("椭圆", "Oval"), type: .ellipse)
+                        subToolChip(tr("序号", "Count"), type: .counter)
+                    }
+                    .fixedSize()
+
+                    if tool != .counter {
+                        Button {
+                            vm.style.isFilled.toggle()
+                            vm.onStyleChanged?(vm.style)
+                        } label: {
+                            Text(vm.style.isFilled ? tr("实心", "Fill") : tr("空心", "Stroke"))
+                                .font(.system(size: 11.5, weight: .medium))
+                                .lineLimit(1)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 4)
+                                        .fill(vm.style.isFilled ? Color.accentColor.opacity(0.35) : Color.white.opacity(0.12))
+                                )
+                                .foregroundColor(.white)
+                        }
+                        .buttonStyle(.plain)
+                        .fixedSize()
+                    }
+                } else if tool == .arrow || tool == .line {
+                    HStack(spacing: 4) {
+                        subToolChip(tr("箭头", "Arrow"), type: .arrow)
+                        subToolChip(tr("直线", "Line"), type: .line)
+                    }
+                    .fixedSize()
+                } else if tool == .mosaic {
+                    HStack(spacing: 4) {
+                        mosaicEffectChip(tr("马赛克", "Mosaic"), mode: .pixelate)
+                        mosaicEffectChip(tr("模糊", "Blur"), mode: .gaussianBlur)
+                    }
+                    .fixedSize()
+
+                    toolbarDivider
+
+                    HStack(spacing: 4) {
+                        mosaicAreaChip(tr("涂抹", "Brush"), area: .brush)
+                        mosaicAreaChip(tr("矩形", "Rect"), area: .rectangle)
+                    }
+                    .fixedSize()
+                }
+
+                toolbarDivider
+
+                // Stroke width / Font size controls
+                if tool == .text {
+                    HStack(spacing: 6) {
+                        Text(tr("字号 \(Int(vm.style.fontSize))", "Size \(Int(vm.style.fontSize))"))
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .lineLimit(1)
+                            .foregroundColor(.white.opacity(0.88))
+                            .fixedSize()
+                        Slider(
+                            value: Binding(
+                                get: { Double(vm.style.fontSize) },
+                                set: { vm.style.fontSize = CGFloat($0); vm.onStyleChanged?(vm.style) }
+                            ),
+                            in: 10...64
+                        )
+                        .frame(width: 84)
+                        .controlSize(.mini)
+                    }
+                    .fixedSize()
+                } else {
+                    HStack(spacing: 5) {
+                        ForEach([2.0, 4.0, 8.0], id: \.self) { preset in
+                            let isHit = abs(vm.style.lineWidth - preset) < 0.45
+                            Circle()
+                                .fill(isHit ? Color.white : Color.white.opacity(0.42))
+                                .frame(width: preset + 4, height: preset + 4)
+                                .frame(width: 16, height: 16)
+                                .background(
+                                    Circle().fill(isHit ? Color.white.opacity(0.18) : Color.clear)
+                                )
+                                .contentShape(Rectangle())
+                                .help("\(Int(preset))px")
+                                .onTapGesture {
+                                    vm.style.lineWidth = preset
+                                    vm.onStyleChanged?(vm.style)
+                                }
+                        }
+                        Text("\(Int(vm.style.lineWidth))px")
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .lineLimit(1)
+                            .foregroundColor(.white.opacity(0.76))
+                            .frame(minWidth: 28, alignment: .trailing)
+                            .fixedSize()
+                    }
+                    .fixedSize()
+                }
+
+                // Color Palette + Compact Custom Rainbow Swatch (hidden for Mosaic & Eraser)
+                if tool != .mosaic && tool != .eraser {
+                    toolbarDivider
+                    HStack(spacing: 4.5) {
+                        ForEach(AnnotationStyle.presetPaletteHexes, id: \.self) { hex in
+                            let isCurr = vm.style.colorHex.uppercased() == hex.uppercased()
+                            RoundedRectangle(cornerRadius: 3.5)
+                                .fill(Color(nsColor: NSColor.fromHex(hex) ?? .red))
+                                .frame(width: 16, height: 16)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 3.5)
+                                        .stroke(isCurr ? Color.white : Color.white.opacity(0.25), lineWidth: isCurr ? 2 : 0.8)
+                                )
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    vm.style.colorHex = hex
+                                    vm.onStyleChanged?(vm.style)
+                                }
+                        }
+
+                        // Compact 16x16 rainbow custom color picker trigger
+                        Button {
+                            ToolbarColorPanelBridge.shared.open(initialColor: vm.style.nsColor) { picked in
+                                vm.style.colorHex = picked.hexString
+                                vm.onStyleChanged?(vm.style)
+                            }
+                        } label: {
+                            AngularGradient(
+                                gradient: Gradient(colors: [.red, .yellow, .green, .cyan, .blue, .purple, .red]),
+                                center: .center
+                            )
+                            .frame(width: 16, height: 16)
+                            .clipShape(RoundedRectangle(cornerRadius: 3.5))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 3.5)
+                                    .stroke(Color.white.opacity(0.55), lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help(tr("自定义颜色...", "Custom color..."))
+                    }
+                    .fixedSize()
+                }
+            }
+            .padding(.horizontal, 10)
             .frame(height: 36)
             .background(
                 RoundedRectangle(cornerRadius: 8)
@@ -516,192 +700,25 @@ struct SnipToolbarSwiftUIView: View {
                             .stroke(Color.white.opacity(0.15), lineWidth: 1)
                     )
             )
-            .shadow(color: .black.opacity(0.40), radius: 5, x: 0, y: 2)
+            .shadow(color: .black.opacity(0.35), radius: 5, x: 0, y: 2)
             .fixedSize(horizontal: true, vertical: true)
-
-            // Row 2: Secondary Style Sub-bar (never wraps or clips!)
-            if let tool = vm.activeTool {
-                HStack(spacing: 8) {
-                    if tool == .eraser {
-                        Text(tr("橡皮擦", "Eraser"))
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundColor(.white.opacity(0.85))
-                            .fixedSize()
-                    } else if tool == .rectangle || tool == .ellipse || tool == .counter {
-                        HStack(spacing: 4) {
-                            subToolChip(tr("矩形", "Rect"), type: .rectangle)
-                            subToolChip(tr("椭圆", "Oval"), type: .ellipse)
-                            subToolChip(tr("序号", "Count"), type: .counter)
-                        }
-                        .fixedSize()
-
-                        if tool != .counter {
-                            Button {
-                                vm.style.isFilled.toggle()
-                                vm.onStyleChanged?(vm.style)
-                            } label: {
-                                Text(vm.style.isFilled ? tr("实心", "Fill") : tr("空心", "Stroke"))
-                                    .font(.system(size: 11.5, weight: .medium))
-                                    .lineLimit(1)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 3)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 4)
-                                            .fill(vm.style.isFilled ? Color.accentColor.opacity(0.35) : Color.white.opacity(0.12))
-                                    )
-                                    .foregroundColor(.white)
-                            }
-                            .buttonStyle(.plain)
-                            .fixedSize()
-                        }
-                    } else if tool == .arrow || tool == .line {
-                        HStack(spacing: 4) {
-                            subToolChip(tr("箭头", "Arrow"), type: .arrow)
-                            subToolChip(tr("直线", "Line"), type: .line)
-                        }
-                        .fixedSize()
-                    } else if tool == .mosaic {
-                        HStack(spacing: 4) {
-                            mosaicEffectChip(tr("马赛克", "Mosaic"), mode: .pixelate)
-                            mosaicEffectChip(tr("模糊", "Blur"), mode: .gaussianBlur)
-                        }
-                        .fixedSize()
-
-                        toolbarDivider
-
-                        HStack(spacing: 4) {
-                            mosaicAreaChip(tr("涂抹", "Brush"), area: .brush)
-                            mosaicAreaChip(tr("矩形", "Rect"), area: .rectangle)
-                        }
-                        .fixedSize()
-                    }
-
-                    toolbarDivider
-
-                    // Stroke width / Font size controls
-                    if tool == .text {
-                        HStack(spacing: 6) {
-                            Text(tr("字号 \(Int(vm.style.fontSize))", "Size \(Int(vm.style.fontSize))"))
-                                .font(.system(size: 11.5, design: .monospaced))
-                                .lineLimit(1)
-                                .foregroundColor(.white.opacity(0.88))
-                                .fixedSize()
-                            Slider(
-                                value: Binding(
-                                    get: { Double(vm.style.fontSize) },
-                                    set: { vm.style.fontSize = CGFloat($0); vm.onStyleChanged?(vm.style) }
-                                ),
-                                in: 10...64
-                            )
-                            .frame(width: 84)
-                            .controlSize(.mini)
-                        }
-                        .fixedSize()
-                    } else {
-                        HStack(spacing: 5) {
-                            ForEach([2.0, 4.0, 8.0], id: \.self) { preset in
-                                let isHit = abs(vm.style.lineWidth - preset) < 0.45
-                                Circle()
-                                    .fill(isHit ? Color.white : Color.white.opacity(0.42))
-                                    .frame(width: preset + 4, height: preset + 4)
-                                    .frame(width: 16, height: 16)
-                                    .background(
-                                        Circle().fill(isHit ? Color.white.opacity(0.18) : Color.clear)
-                                    )
-                                    .contentShape(Rectangle())
-                                    .help("\(Int(preset))px")
-                                    .onTapGesture {
-                                        vm.style.lineWidth = preset
-                                        vm.onStyleChanged?(vm.style)
-                                    }
-                            }
-                            Text("\(Int(vm.style.lineWidth))px")
-                                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                                .lineLimit(1)
-                                .foregroundColor(.white.opacity(0.76))
-                                .frame(minWidth: 28, alignment: .trailing)
-                                .fixedSize()
-                        }
-                        .fixedSize()
-                    }
-
-                    // Color Palette + Compact Custom Rainbow Swatch (hidden for Mosaic & Eraser)
-                    if tool != .mosaic && tool != .eraser {
-                        toolbarDivider
-                        HStack(spacing: 4.5) {
-                            ForEach(AnnotationStyle.presetPaletteHexes, id: \.self) { hex in
-                                let isCurr = vm.style.colorHex.uppercased() == hex.uppercased()
-                                RoundedRectangle(cornerRadius: 3.5)
-                                    .fill(Color(nsColor: NSColor.fromHex(hex) ?? .red))
-                                    .frame(width: 16, height: 16)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 3.5)
-                                            .stroke(isCurr ? Color.white : Color.white.opacity(0.25), lineWidth: isCurr ? 2 : 0.8)
-                                    )
-                                    .contentShape(Rectangle())
-                                    .onTapGesture {
-                                        vm.style.colorHex = hex
-                                        vm.onStyleChanged?(vm.style)
-                                    }
-                            }
-
-                            // Compact 16x16 rainbow custom color picker trigger
-                            Button {
-                                ToolbarColorPanelBridge.shared.open(initialColor: vm.style.nsColor) { picked in
-                                    vm.style.colorHex = picked.hexString
-                                    vm.onStyleChanged?(vm.style)
-                                }
-                            } label: {
-                                AngularGradient(
-                                    gradient: Gradient(colors: [.red, .yellow, .green, .cyan, .blue, .purple, .red]),
-                                    center: .center
-                                )
-                                .frame(width: 16, height: 16)
-                                .clipShape(RoundedRectangle(cornerRadius: 3.5))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 3.5)
-                                        .stroke(Color.white.opacity(0.55), lineWidth: 1)
-                                )
-                            }
-                            .buttonStyle(.plain)
-                            .help(tr("自定义颜色...", "Custom color..."))
-                        }
-                        .fixedSize()
-                    }
-                }
-                .padding(.horizontal, 10)
-                .frame(height: 36)
-                .background(
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(Color(red: 0.16, green: 0.165, blue: 0.18).opacity(0.96))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8)
-                                .stroke(Color.white.opacity(0.15), lineWidth: 1)
-                        )
-                )
-                .shadow(color: .black.opacity(0.35), radius: 5, x: 0, y: 2)
-                .fixedSize(horizontal: true, vertical: true)
-            }
-
-            // Row 3 (or Row 2 when no drawing tool is active): Embedded Video Recording Toolbar directly below!
-            if vm.isRecordingBarVisible && vm.allowsScreenRecording && prefs.config.enableVideoRecording {
-                EmbeddedVideoToolbarRow(
-                    hudVM: recordingHUD,
-                    hasActiveDrawingTool: vm.activeTool != nil,
-                    onSwitchToWindowInteraction: {
-                        vm.clearActiveDrawingTool()
-                    }
-                )
-            }
-
-            // Embedded Long Screenshot (Scrolling Capture) Toolbar directly below Row 1!
-            if vm.isLongShotBarVisible && vm.allowsScreenRecording && prefs.config.enableLongScreenshot {
-                EmbeddedLongShotToolbarRow(vm: longShotVM)
-            }
         }
-        // Padding inside transparent NSPanel so borders & drop shadows are NEVER clipped!
-        .padding(8)
-        .fixedSize(horizontal: true, vertical: true)
+
+        // Embedded Video Recording Toolbar
+        if vm.isRecordingBarVisible && vm.allowsScreenRecording && prefs.config.enableVideoRecording {
+            EmbeddedVideoToolbarRow(
+                hudVM: recordingHUD,
+                hasActiveDrawingTool: vm.activeTool != nil,
+                onSwitchToWindowInteraction: {
+                    vm.clearActiveDrawingTool()
+                }
+            )
+        }
+
+        // Embedded Long Screenshot (Scrolling Capture) Toolbar
+        if vm.isLongShotBarVisible && vm.allowsScreenRecording && prefs.config.enableLongScreenshot {
+            EmbeddedLongShotToolbarRow(vm: longShotVM)
+        }
     }
 
     private func slotTooltip(_ base: String, tool: AnnotationToolType) -> String {
@@ -830,6 +847,7 @@ public final class SnipToolbarWindow: NSPanel {
     private let hostingView: AutoSizingToolbarHostingView
     private var lastAnchorRect: NSRect?
     private var lastScreenFrame: NSRect?
+    private var isApplyingPosition: Bool = false
 
     public init(viewModel: SnipToolbarViewModel) {
         self.viewModel = viewModel
@@ -853,10 +871,13 @@ public final class SnipToolbarWindow: NSPanel {
         self.contentView = hostingView
 
         self.hostingView.onIntrinsicSizeChanged = { [weak self] _ in
-            guard let self = self,
-                  let anchor = self.lastAnchorRect,
-                  let screen = self.lastScreenFrame else { return }
-            self.applyPosition(near: anchor, on: screen)
+            guard let self = self, !self.isApplyingPosition else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self,
+                      let anchor = self.lastAnchorRect,
+                      let screen = self.lastScreenFrame else { return }
+                self.applyPosition(near: anchor, on: screen)
+            }
         }
     }
 
@@ -874,6 +895,24 @@ public final class SnipToolbarWindow: NSPanel {
     }
 
     private func applyPosition(near selectionGlobalRect: NSRect, on screenFrame: NSRect) {
+        guard !isApplyingPosition else { return }
+        isApplyingPosition = true
+        defer { isApplyingPosition = false }
+
+        let gap: CGFloat = 2 // 8pt internal SwiftUI padding already provides comfortable visual margin!
+        let twoRowReserve: CGFloat = 94 // Enough below-space for Row 1 + style sub-bar without jumping
+
+        // Determine below vs above purely from selection & screen geometry (independent of transient fittingSize!)
+        // so opening/closing sub-bars NEVER flips dock side or causes layout oscillation!
+        let spaceBelow = selectionGlobalRect.minY - screenFrame.minY
+        let spaceAbove = screenFrame.maxY - selectionGlobalRect.maxY
+        let shouldDockBelow = (spaceBelow >= twoRowReserve + gap + 2) || (spaceBelow >= 56 && spaceBelow >= spaceAbove)
+        let shouldDockAbove = !shouldDockBelow
+
+        if viewModel.isDockedAboveSelection != shouldDockAbove {
+            viewModel.isDockedAboveSelection = shouldDockAbove
+        }
+
         hostingView.invalidateIntrinsicContentSize()
         hostingView.layoutSubtreeIfNeeded()
         let fitting = hostingView.fittingSize
@@ -885,23 +924,30 @@ public final class SnipToolbarWindow: NSPanel {
         let width = ceil(max(280, fitting.width))
         let height = ceil(max(minExpectedHeight, fitting.height))
 
-        let gap: CGFloat = 2 // 8pt internal padding already provides comfortable visual gap!
-        let maxThreeRowReserve: CGFloat = 140 // Guarantees Row 1 topY NEVER shifts when Row 2 / Row 3 expands!
-
-        // Lock right edge (`maxX`) and top edge (`topY` of Row 1) so Row 1 stays 100% motionless!
+        // Right-align visible dark pill (`width - 16`) with `selectionGlobalRect.maxX`
         let x = min(screenFrame.maxX - width, max(screenFrame.minX, selectionGlobalRect.maxX - width + 8))
-        let topY: CGFloat
-        if selectionGlobalRect.minY - maxThreeRowReserve - gap >= screenFrame.minY + 4 {
-            // Normal dock below selection: Row 1 top edge is pinned right under `selectionGlobalRect.minY`
-            topY = selectionGlobalRect.minY - gap
-        } else if selectionGlobalRect.maxY + maxThreeRowReserve + gap <= screenFrame.maxY - 4 {
-            // Dock above selection with enough headroom for sub-bars to unfold downward without overlapping selection
-            topY = selectionGlobalRect.maxY + gap + maxThreeRowReserve
+
+        let y: CGFloat
+        if shouldDockBelow {
+            // Normal dock below selection: Row 1 is at the TOP of the window and hugs `selectionGlobalRect.minY`;
+            // secondary sub-bars unfold DOWNWARD so Row 1 stays 100% motionless!
+            let topY = selectionGlobalRect.minY - gap
+            y = max(screenFrame.minY + 2, topY - height)
+        } else if spaceAbove >= 56 {
+            // Dock above selection: Row 1 is at the BOTTOM of the window and hugs `selectionGlobalRect.maxY`;
+            // secondary sub-bars unfold UPWARD so we NEVER pre-reserve a 90pt empty gap above the selection!
+            let visiblePillMinX = x + 8
+            // Top-left size badge (`377 × 377 pt`) occupies `[sel.minX, sel.minX + ~112]` and `[sel.maxY + 8, sel.maxY + 32]`
+            let overlapsTopLeftSizeBadge = viewModel.allowsScreenRecording && (visiblePillMinX < selectionGlobalRect.minX + 116)
+            let bottomY = overlapsTopLeftSizeBadge
+                ? (selectionGlobalRect.maxY + 28) // Pill bottom sits ~4pt cleanly above the `W × H pt` badge
+                : selectionGlobalRect.maxY        // Pill bottom sits 8pt above selection border (flush with `W × H pt` badge!)
+            y = max(screenFrame.minY + 2, min(bottomY, screenFrame.maxY - height - 2))
         } else {
-            // Tall/fullscreen selection: dock inside bottom-right with 3-row headroom so Row 1 never shifts
-            topY = max(screenFrame.minY + maxThreeRowReserve + 6, selectionGlobalRect.minY + maxThreeRowReserve + 6)
+            // Full-screen / ultra-tall selection touching both top and bottom edges: dock inside bottom-right,
+            // with Row 1 at the bottom and secondary sub-bars unfolding UPWARD!
+            y = max(screenFrame.minY + 4, selectionGlobalRect.minY + 4)
         }
-        let y = max(screenFrame.minY + 2, topY - height)
 
         let target = NSRect(x: round(x), y: round(y), width: width, height: height)
         if frame != target {
