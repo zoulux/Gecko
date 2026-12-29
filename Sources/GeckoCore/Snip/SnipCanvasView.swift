@@ -61,6 +61,7 @@ public final class SnipCanvasView: NSView, NSTextFieldDelegate {
     // Cached filtered images for crisp live Mosaic/Blur preview during drawing
     private var cachedPixelatedBase: CGImage?
     private var cachedBlurredBase: CGImage?
+    private var preciseScrollAccumulator: CGFloat = 0.0
 
     public init(snapshot: DisplaySnapshot, prefs: AppPreferences = .shared) {
         self.snapshot = snapshot
@@ -481,6 +482,14 @@ public final class SnipCanvasView: NSView, NSTextFieldDelegate {
 
     // MARK: - Mouse & Keyboard Events
 
+    public override func mouseEntered(with event: NSEvent) {
+        if !hasActiveTextEditor, window?.isKeyWindow == false {
+            window?.makeKey()
+            window?.makeFirstResponder(self)
+        }
+        delegate?.canvasDidMoveMouse(to: globalPoint(from: event), on: snapshot)
+    }
+
     public override func mouseMoved(with event: NSEvent) {
         delegate?.canvasDidMoveMouse(to: globalPoint(from: event), on: snapshot)
     }
@@ -520,8 +529,27 @@ public final class SnipCanvasView: NSView, NSTextFieldDelegate {
     }
 
     public override func scrollWheel(with event: NSEvent) {
+        if event.hasPreciseScrollingDeltas {
+            // Ignore trackpad inertial coasting and step smoothly every 18pt of intentional finger scroll
+            if event.momentumPhase != [] { return }
+            if event.phase == .began || event.phase == .ended || event.phase == .cancelled {
+                if event.phase != .began {
+                    preciseScrollAccumulator = 0.0
+                    return
+                }
+                preciseScrollAccumulator = 0.0
+            }
+            preciseScrollAccumulator += event.scrollingDeltaY
+            let stepThreshold: CGFloat = 18.0
+            guard abs(preciseScrollAccumulator) >= stepThreshold else { return }
+            let stepDelta: CGFloat = preciseScrollAccumulator > 0 ? 1.0 : -1.0
+            preciseScrollAccumulator = 0.0
+            delegate?.canvasDidScrollWheel(deltaY: stepDelta, at: globalPoint(from: event), on: snapshot)
+            return
+        }
+
         let delta = event.scrollingDeltaY != 0 ? event.scrollingDeltaY : event.deltaY
-        guard abs(delta) > 0.01 else { return }
+        guard abs(delta) > 0.05 else { return }
         delegate?.canvasDidScrollWheel(deltaY: delta, at: globalPoint(from: event), on: snapshot)
     }
 

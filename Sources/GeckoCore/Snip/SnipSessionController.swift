@@ -98,7 +98,12 @@ public final class SnipSessionController: SnipCanvasDelegate {
 
         // Capture z-ordered window geometry BEFORE opening Gecko's own overlay windows!
         let startTs = DispatchTime.now()
-        let detector = WindowDetector()
+        let detector = WindowDetector(warmUpAccessibility: prefs.config.autoDetectUIElements)
+        GeckoLogger.shared.log(
+            "窗口探测器就绪: 候选窗口=\(detector.windowCount), 辅助功能=\(PermissionsManager.hasAccessibilityPermission), 元素识别=\(prefs.config.autoDetectUIElements)",
+            level: .normal,
+            category: "Snip"
+        )
         self.launchMode = mode
         self.isSnipping = true
 
@@ -767,7 +772,7 @@ public final class SnipSessionController: SnipCanvasDelegate {
 
         if sessionPhase == .detecting {
             // Zoom between finest UI control <-> parent container <-> window <-> full screen!
-            guard !hierarchyCache.isEmpty else { return }
+            guard !hierarchyCache.isEmpty, abs(deltaY) >= 0.05 else { return }
             if deltaY > 0 {
                 hierarchyDepthIndex = max(0, hierarchyDepthIndex - 1)
             } else {

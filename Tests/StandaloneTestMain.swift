@@ -792,7 +792,96 @@ func runAllTests() async throws {
         let hasPaste = editSubmenu?.items.contains(where: { $0.keyEquivalent == "v" && $0.action == #selector(NSText.paste(_:)) }) ?? false
         expect(hasSelectAll && hasPaste, "Standard Edit mainMenu provides ⌘A Select All and ⌘V Paste for TextFields & TextEditors")
 
-        print("✅ [PASS] 9/9 自动语种方向识别 (中⇄英)、系统 TranslationSession 状态检测与 LLM 翻译协议测试")
+        // Verify WindowDetector filters out full-screen system overlays (截屏 layer=24, 程序坞 layer=20, watermarks) & orders window hierarchy
+        let dualScreens = [
+            NSRect(x: 0, y: 0, width: 1512, height: 982),
+            NSRect(x: -163, y: 982, width: 1920, height: 1080)
+        ]
+        expect(
+            !WindowDetector.shouldIncludeWindow(
+                ownerName: "截屏",
+                title: "",
+                bundleID: "com.apple.screencaptureui",
+                layer: 24,
+                alpha: 1.0,
+                appKitRect: NSRect(x: 0, y: 0, width: 1512, height: 982),
+                screenFrames: dualScreens
+            ),
+            "Rejects full-screen screencaptureui overlay at layer 24"
+        )
+        expect(
+            !WindowDetector.shouldIncludeWindow(
+                ownerName: "程序坞",
+                title: "",
+                bundleID: "com.apple.dock",
+                layer: 20,
+                alpha: 1.0,
+                appKitRect: NSRect(x: 0, y: 0, width: 1512, height: 982),
+                screenFrames: dualScreens
+            ),
+            "Rejects full-screen Dock container window at layer 20"
+        )
+        expect(
+            !WindowDetector.shouldIncludeWindow(
+                ownerName: "WatermarkAgent",
+                title: "",
+                bundleID: "com.corp.watermark",
+                layer: 3,
+                alpha: 0.15,
+                appKitRect: NSRect(x: 0, y: 0, width: 1512, height: 982),
+                screenFrames: dualScreens
+            ),
+            "Rejects generic layer > 0 full-screen overlay covering >= 94% of display"
+        )
+        expect(
+            WindowDetector.shouldIncludeWindow(
+                ownerName: "Window Server",
+                title: "Menubar",
+                bundleID: "",
+                layer: 24,
+                alpha: 1.0,
+                appKitRect: NSRect(x: 0, y: 949, width: 1512, height: 33),
+                screenFrames: dualScreens
+            ),
+            "Keeps thin Window Server Menubar strip"
+        )
+        expect(
+            WindowDetector.shouldIncludeWindow(
+                ownerName: "Orca",
+                title: "",
+                bundleID: "com.stablyai.orca",
+                layer: 0,
+                alpha: 1.0,
+                appKitRect: NSRect(x: 53, y: 0, width: 1459, height: 949),
+                screenFrames: dualScreens
+            ),
+            "Keeps maximized layer=0 normal app window"
+        )
+
+        let mockDetector = WindowDetector(
+            candidates: [
+                WindowDetector.WindowCandidate(rect: NSRect(x: 543, y: 361, width: 920, height: 436), ownerName: "访达", title: "Gecko", bundleID: "com.apple.finder", pid: 101, layer: 0),
+                WindowDetector.WindowCandidate(rect: NSRect(x: 53, y: 0, width: 1459, height: 949), ownerName: "Orca", title: "", bundleID: "com.stablyai.orca", pid: 102, layer: 0)
+            ],
+            screenFrames: dualScreens,
+            primaryHeight: 982
+        )
+        let hitChain = mockDetector.hierarchy(
+            at: NSPoint(x: 700, y: 500),
+            on: dualScreens[0],
+            detectWindows: true,
+            detectUIElements: false
+        )
+        expect(
+            hitChain.count == 3 &&
+            hitChain[0].label == "访达 — Gecko" &&
+            hitChain[1].label == "Orca" &&
+            hitChain[2].label == "全屏",
+            "WindowDetector hierarchy orders front window -> enclosing background window -> full screen (got \(hitChain.map(\.label)))"
+        )
+        expect(GeckoConfigPayload().autoDetectUIElements == true, "Factory default enables autoDetectUIElements when Accessibility is granted")
+
+        print("✅ [PASS] 9/9 自动语种方向识别 (中⇄英)、系统 TranslationSession 状态检测、LLM 翻译协议与多屏窗口层级探测测试")
     }
 
     print("\n🎉 All 9 test suites (\(passedChecks) assertions) passed!")

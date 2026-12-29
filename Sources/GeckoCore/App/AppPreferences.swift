@@ -398,7 +398,7 @@ public struct GeckoConfigPayload: Codable {
 
     public var autoDetectWindows: Bool = true
     public var hide1x1Hint: Bool = true
-    public var autoDetectUIElements: Bool = false
+    public var autoDetectUIElements: Bool = true
     public var captureCursor: Bool = false
     public var completelyDisableCursor: Bool = false
     public var maxHistoryRegions: Int = 8

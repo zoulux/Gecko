@@ -34,7 +34,9 @@ public struct PixelRGB: Equatable, Sendable {
 
 public enum CoordinateConverter {
     public static var primaryScreenHeight: CGFloat {
-        NSScreen.screens.first?.frame.height ?? 900.0
+        NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame.height
+            ?? NSScreen.screens.first?.frame.height
+            ?? 900.0
     }
 
     public static func cgRectToAppKit(_ cgRect: CGRect, primaryHeight: CGFloat = primaryScreenHeight) -> NSRect {
