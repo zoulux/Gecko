@@ -82,7 +82,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
-        pinManager.saveBackupIfEnabled()
+        pinManager.flushBackupSynchronously()
         hotkeys.unregisterAll()
     }
 

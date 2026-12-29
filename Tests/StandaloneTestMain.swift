@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import Carbon
 import CoreGraphics
 import CoreImage
 import CoreMedia
@@ -1066,7 +1067,374 @@ func runAllTests() async throws {
         print("✅ [PASS] 9/9 自动语种方向识别、多屏探测、一图多码二维码识别及 16KB 放大镜/磁盘历史低内存架构测试")
     }
 
-    print("\n🎉 All 9 test suites (\(passedChecks) assertions) passed!")
+    // -------------------------------------------------------------------------
+    // 10. Brute-Force Chaos & High-Frequency Stability Test
+    //     (5,000 Magnifier/Canvas CoreText frames + 120 Rapid Snip & Hotkey Storms + 80 Rapid Pin Storms + 30 Rapid OCR Cancels)
+    // -------------------------------------------------------------------------
+    do {
+        let prefs = AppPreferences.shared
+        let savedConfig = prefs.config
+        defer {
+            SnipSessionController.shared.endSnip()
+            for p in PinManager.shared.activePins {
+                PinManager.shared.closePanel(p, permanentDestroy: true)
+            }
+            while PinManager.shared.restoreLastClosedPin() {
+                if let restored = PinManager.shared.activePins.last {
+                    PinManager.shared.closePanel(restored, permanentDestroy: true)
+                }
+            }
+            SnipHistoryStore.shared.clearAll()
+            SnipHistoryImageStorage.flushPendingWrites()
+            prefs.config = savedConfig
+            PinManager.shared.flushBackupSynchronously()
+        }
+
+        prefs.config.autoSaveEnabled = false
+        prefs.config.playSoundOnCopy = false
+        prefs.config.playSoundOnQuickSave = false
+        prefs.config.confirmOnEscSnip = false
+        prefs.config.confirmCloseMultiplePins = false
+        prefs.config.confirmDestroyMultiplePins = false
+
+        let screenRect = NSRect(x: 0, y: 0, width: 640, height: 400)
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        let baseCtx = CGContext(
+            data: nil,
+            width: 1280,
+            height: 800,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        baseCtx.setFillColor(red: 0.15, green: 0.28, blue: 0.48, alpha: 1.0)
+        baseCtx.fill(CGRect(x: 0, y: 0, width: 1280, height: 800))
+        baseCtx.setFillColor(red: 0.92, green: 0.36, blue: 0.22, alpha: 1.0)
+        baseCtx.fill(CGRect(x: 200, y: 160, width: 600, height: 420))
+        let syntheticScreenCG = baseCtx.makeImage()!
+
+        let testSnapshot = DisplaySnapshot(
+            displayID: 77,
+            screenFrame: screenRect,
+            scaleFactor: 2.0,
+            cgImage: syntheticScreenCG,
+            colorSpaceOption: .sRGB
+        )
+        let testDetector = WindowDetector(
+            candidates: [
+                .init(rect: NSRect(x: 120, y: 110, width: 180, height: 90), ownerName: "Orca", title: "Button", bundleID: "ai.stably.orca", pid: 0, layer: 0),
+                .init(rect: NSRect(x: 80, y: 70, width: 420, height: 260), ownerName: "Orca", title: "Main Window — 压力测试", bundleID: "ai.stably.orca", pid: 0, layer: 0)
+            ],
+            screenFrames: [screenRect],
+            primaryHeight: 400
+        )
+
+        // Phase A: 5,000-frame 120Hz Magnifier + SnipCanvasView.draw CoreText Stress & Font Fuzzing
+        let renderCtx = CGContext(
+            data: nil,
+            width: 640,
+            height: 400,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        let fontNames = ["SF Pro", ".AppleSystemUIFont", "Menlo", "PingFang SC", "", "   ", "__NonExistentChaosFont_999__"]
+        let standaloneCanvas = SnipCanvasView(snapshot: testSnapshot, prefs: prefs)
+
+        // Pre-attach rich annotations (including multi-line CJK/Emoji text & counter badges) for canvas draw stress
+        var stressStyle = AnnotationStyle()
+        stressStyle.fontSize = 18
+        let stressAnnotations: [AnnotationItem] = [
+            AnnotationItem(tool: .rectangle, style: stressStyle, startPoint: CGPoint(x: 10, y: 10), endPoint: CGPoint(x: 120, y: 80)),
+            AnnotationItem(tool: .arrow, style: stressStyle, startPoint: CGPoint(x: 20, y: 20), endPoint: CGPoint(x: 140, y: 95)),
+            AnnotationItem(tool: .counter, style: stressStyle, startPoint: CGPoint(x: 60, y: 50), endPoint: CGPoint(x: 60, y: 50), counterNumber: 88),
+            AnnotationItem(tool: .text, style: stressStyle, startPoint: CGPoint(x: 18, y: 110), endPoint: CGPoint(x: 18, y: 110), text: "高频放大镜压力测试 🦎\nLine 2 RGB/HEX 120Hz")
+        ]
+
+        let stressStart = DispatchTime.now()
+        let sentinelCtx = NSGraphicsContext(cgContext: renderCtx, flipped: false)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = sentinelCtx
+
+        for frameIdx in 0..<5000 {
+            prefs.config.uiFontName = fontNames[frameIdx % fontNames.count]
+            prefs.config.uiFontSize = Double(11 + (frameIdx % 6))
+            if frameIdx % 7 == 0 {
+                prefs.config.colorFormat.toggle()
+            }
+            prefs.config.magnifierShowTips = (frameIdx % 3 != 0)
+            prefs.config.hide1x1Hint = (frameIdx % 2 == 0)
+
+            let cx = CGFloat((frameIdx * 19) % 720) - 40.0
+            let cy = CGFloat((frameIdx * 13) % 480) - 40.0
+            let sel: NSRect? = (frameIdx % 4 == 0)
+                ? nil
+                : NSRect(x: 60, y: 50, width: CGFloat(2 + (frameIdx % 300)), height: CGFloat(2 + (frameIdx % 220)))
+
+            MagnifierRenderer.draw(
+                in: renderCtx,
+                snapshot: testSnapshot,
+                cursorGlobalPoint: NSPoint(x: cx, y: cy),
+                selectionGlobalRect: sel,
+                prefs: prefs
+            )
+
+            if frameIdx % 25 == 0 {
+                for item in stressAnnotations {
+                    AnnotationRenderer.drawVectorItem(item, in: renderCtx, isSelected: frameIdx % 50 == 0)
+                }
+                standaloneCanvas.draw(screenRect)
+            }
+        }
+
+        let currentAfter5000 = NSGraphicsContext.current
+        NSGraphicsContext.restoreGraphicsState()
+        let magnifierMs = (DispatchTime.now().uptimeNanoseconds - stressStart.uptimeNanoseconds) / 1_000_000
+        expect(currentAfter5000 === sentinelCtx, "5,000 Magnifier & CoreText frames never corrupt NSGraphicsContext.current")
+        expect(renderCtx.makeImage() != nil, "5,000 Magnifier & CoreText frames render valid bitmap in \(magnifierMs)ms")
+
+        // Helper to synthesize key events for hotkey chaos testing
+        func makeKey(_ keyCode: Int, chars: String = "", flags: NSEvent.ModifierFlags = []) -> NSEvent {
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: flags,
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: 0,
+                context: nil,
+                characters: chars,
+                charactersIgnoringModifiers: chars,
+                isARepeat: false,
+                keyCode: UInt16(keyCode)
+            )!
+        }
+
+        // Phase B: 120-Cycle Rapid-Fire Snip Session + Full Hotkey & History Spool Storm ("频繁截图 + 各种快捷键满天飞")
+        let snip = SnipSessionController.shared
+        let pinMgr = PinManager.shared
+        prefs.config.maxHistoryRecords = 4
+        prefs.config.maxHistoryRegions = 6
+
+        var pinnedFromSnipCount = 0
+        snip.onPinRequested = { cg, rect in
+            pinnedFromSnipCount += 1
+            _ = pinMgr.pinImage(cg, at: rect, skipFlash: false)
+        }
+
+        for cycle in 0..<120 {
+            prefs.config.completelyDisableCursor = (cycle % 3 == 0)
+            prefs.config.hidePinsDuringSnip = (cycle % 4 == 0)
+
+            let mode: SnipLaunchMode = (cycle % 9 == 0) ? .customLastRegion : .normal
+            snip.startSyntheticSnipForTesting(snapshots: [testSnapshot], detector: testDetector, mode: mode)
+            expect(snip.isSnipping, "Snip session \(cycle) mounted cleanly")
+
+            // Rapid mouse moves + scroll wheel hierarchy zoom + Tab + Shift + W/A/S/D in detecting phase
+            for step in 0..<6 {
+                let pt = NSPoint(x: 90 + CGFloat((cycle * 11 + step * 37) % 460), y: 80 + CGFloat((cycle * 7 + step * 29) % 260))
+                snip.canvasDidMoveMouse(to: pt, on: testSnapshot)
+            }
+            snip.canvasDidScrollWheel(deltaY: 1.5, at: NSPoint(x: 150, y: 140), on: testSnapshot)
+            snip.canvasDidScrollWheel(deltaY: -1.5, at: NSPoint(x: 150, y: 140), on: testSnapshot)
+            snip.canvasDidKeyDown(event: makeKey(kVK_Tab), on: testSnapshot)
+            snip.canvasDidKeyDown(event: makeKey(kVK_ANSI_Grave, chars: "`"), on: testSnapshot)
+            snip.canvasDidKeyDown(event: makeKey(kVK_ANSI_D, chars: "d"), on: testSnapshot)
+
+            // Drag selection box (or lock detected window)
+            let p0 = NSPoint(x: 80 + CGFloat(cycle % 60), y: 70 + CGFloat(cycle % 50))
+            let p1 = NSPoint(x: p0.x + 220, y: p0.y + 150)
+            snip.canvasDidMouseDown(at: p0, flags: [], clickCount: 1, on: testSnapshot)
+            snip.canvasDidMouseDrag(to: p1, flags: (cycle % 5 == 0) ? [.shift] : [], on: testSnapshot)
+            snip.canvasDidMouseUp(at: p1, flags: [], on: testSnapshot)
+
+            // Barrage of annotation tool hotkeys, sub-tool Tab flips, pen width adjustments, drawing, undo/redo, Space, arrows, history replay!
+            let toolBindings = [
+                prefs.config.toolRectangleHotkey,
+                prefs.config.toolArrowHotkey,
+                prefs.config.toolPencilHotkey,
+                prefs.config.toolMosaicHotkey,
+                prefs.config.toolCounterHotkey,
+                prefs.config.toolEraserHotkey
+            ]
+            let chosenBinding = toolBindings[cycle % toolBindings.count]
+            var modFlags: NSEvent.ModifierFlags = []
+            if (chosenBinding.carbonModifiers & UInt32(cmdKey)) != 0 { modFlags.insert(.command) }
+            if (chosenBinding.carbonModifiers & UInt32(shiftKey)) != 0 { modFlags.insert(.shift) }
+            if (chosenBinding.carbonModifiers & UInt32(optionKey)) != 0 { modFlags.insert(.option) }
+            if (chosenBinding.carbonModifiers & UInt32(controlKey)) != 0 { modFlags.insert(.control) }
+            snip.canvasDidKeyDown(event: makeKey(Int(chosenBinding.keyCode), flags: modFlags), on: testSnapshot)
+            snip.canvasDidKeyDown(event: makeKey(kVK_Tab), on: testSnapshot)
+            snip.canvasDidKeyDown(event: makeKey(kVK_ANSI_2, chars: "2"), on: testSnapshot)
+            snip.canvasDidKeyDown(event: makeKey(kVK_ANSI_1, chars: "1"), on: testSnapshot)
+
+            // Draw an annotation stroke inside the selection
+            let drawStart = NSPoint(x: p0.x + 24, y: p0.y + 24)
+            let drawMid = NSPoint(x: p0.x + 90, y: p0.y + 75)
+            let drawEnd = NSPoint(x: p0.x + 150, y: p0.y + 110)
+            snip.canvasDidMouseDown(at: drawStart, flags: [], clickCount: 1, on: testSnapshot)
+            snip.canvasDidMouseDrag(to: drawMid, flags: [], on: testSnapshot)
+            snip.canvasDidMouseDrag(to: drawEnd, flags: [], on: testSnapshot)
+            snip.canvasDidMouseUp(at: drawEnd, flags: [], on: testSnapshot)
+
+            // Inline text commit + Undo / Redo + Space toolbar hide/show + 1px arrow resize + `,` / `.` history replay
+            snip.canvasDidCommitInlineText("Chaos #\(cycle) 贴图测试", at: CGPoint(x: 30, y: 80))
+            snip.canvasDidKeyDown(event: makeKey(kVK_ANSI_Z, chars: "z", flags: [.command]), on: testSnapshot)
+            snip.canvasDidKeyDown(event: makeKey(kVK_ANSI_Z, chars: "z", flags: [.command, .shift]), on: testSnapshot)
+            snip.canvasDidKeyDown(event: makeKey(kVK_Space, chars: " "), on: testSnapshot)
+            snip.canvasDidKeyDown(event: makeKey(kVK_Space, chars: " "), on: testSnapshot)
+            snip.canvasDidKeyDown(event: makeKey(kVK_RightArrow, flags: [.command]), on: testSnapshot)
+            snip.canvasDidKeyDown(event: makeKey(kVK_DownArrow, flags: [.shift]), on: testSnapshot)
+
+            if cycle % 6 == 0 {
+                snip.canvasDidKeyDown(event: makeKey(kVK_ANSI_Comma, chars: ","), on: testSnapshot)
+                snip.canvasDidKeyDown(event: makeKey(kVK_ANSI_Period, chars: "."), on: testSnapshot)
+            }
+
+            // Terminate session via rotating real user exit paths!
+            switch cycle % 5 {
+            case 0:
+                // F3 -> Pin to screen!
+                snip.canvasDidKeyDown(event: makeKey(kVK_F3), on: testSnapshot)
+            case 1:
+                // Return -> Confirm / Copy!
+                snip.canvasDidKeyDown(event: makeKey(kVK_Return), on: testSnapshot)
+            case 2:
+                // Plain `C` -> Copy pixel color & exit!
+                snip.canvasDidRightMouseDown(at: drawEnd, on: testSnapshot) // clear active tool first
+                snip.canvasDidKeyDown(event: makeKey(kVK_ANSI_C, chars: "c"), on: testSnapshot)
+            case 3:
+                // Progressive right-click backout -> cancel!
+                snip.canvasDidRightMouseDown(at: drawEnd, on: testSnapshot)
+                snip.canvasDidRightMouseDown(at: drawEnd, on: testSnapshot)
+                snip.canvasDidRightMouseDown(at: drawEnd, on: testSnapshot)
+            default:
+                // Progressive Esc -> cancel!
+                snip.handleProgressiveEscape()
+                snip.handleProgressiveEscape()
+            }
+
+            if snip.isSnipping {
+                snip.endSnip()
+            }
+            if cycle % 25 == 24 {
+                // Periodically clear history while async disk writes are in flight to stress cancellation & orphan prevention!
+                SnipHistoryStore.shared.clearAll()
+            }
+        }
+
+        expect(!snip.isSnipping, "All 120 rapid snip sessions terminated cleanly without stuck state")
+        expect(!pinMgr.isTemporarilyHiddenForSnip, "Floating pins are never left stuck in temporarily-hidden snip state")
+        expect(pinnedFromSnipCount == 24, "All 24 F3-from-snip sessions produced floating pins (\(pinnedFromSnipCount))")
+
+        // Verify zero orphaned PNG files in SnipHistoryImageStorage temp directory after clearing & flushing!
+        SnipHistoryStore.shared.clearAll()
+        SnipHistoryImageStorage.flushPendingWrites()
+        let histTmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gecko_snip_history_\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+        let leftoverHistoryFiles = (try? FileManager.default.contentsOfDirectory(atPath: histTmpDir.path))?.filter { $0.hasSuffix(".png") } ?? []
+        expect(leftoverHistoryFiles.isEmpty, "Zero orphaned PNG files left in /tmp after 120 rapid snip & eviction cycles (found \(leftoverHistoryFiles.count))")
+
+        // Phase C: 80-Pin Rapid Creation, Transform, CIFilter, Group Switch, Annotation & Close/Recover Storm ("频繁贴图")
+        for idx in 0..<56 {
+            switch idx % 4 {
+            case 0:
+                _ = pinMgr.pinImage(
+                    syntheticScreenCG,
+                    at: NSRect(x: 40 + CGFloat(idx * 4), y: 40 + CGFloat(idx * 3), width: 160, height: 110),
+                    group: idx % pinMgr.totalGroups
+                )
+            case 1:
+                _ = pinMgr.pinText("高频贴图压力测试 #\(idx)\n快捷键满天飞 · 稳定零崩溃")
+            case 2:
+                _ = pinMgr.pinText("#FF6B35")
+            default:
+                let html = NSAttributedString(string: "Rich Pin #\(idx)", attributes: [.font: NSFont.boldSystemFont(ofSize: 14)])
+                _ = pinMgr.pinText("Rich Pin #\(idx)", html: html)
+            }
+        }
+        expect(pinMgr.activePins.count >= 75, "80 total pins created rapidly across snip + text + color + image (\(pinMgr.activePins.count))")
+
+        // Hammer pins with rapid transforms, CIFilters, offscreen CoreText HUD draws, in-pin annotations, group switches, hide/show, and close/restore!
+        for (i, panel) in pinMgr.activePins.enumerated() {
+            panel.applyZoom(multiplier: (i % 2 == 0) ? 1.18 : 0.86, anchorInWindow: NSPoint(x: 30, y: 30))
+            panel.adjustOpacity(delta: (i % 2 == 0) ? -0.15 : 0.10)
+            if i % 3 == 0 { panel.rotate90(clockwise: true) }
+            if i % 4 == 0 { panel.toggleFlip(horizontal: i % 8 == 0) }
+            if i % 5 == 0 { panel.isGrayscale = true }
+            if i % 7 == 0 { panel.isColorInverted = true }
+            if i % 9 == 0 {
+                panel.toggleQuickThumbnail()
+                panel.toggleQuickThumbnail()
+            }
+            if i % 10 == 0 {
+                panel.applyRegionThumbnail(CGRect(x: 0.15, y: 0.15, width: 0.65, height: 0.65))
+                panel.resetPin()
+            }
+            if i % 6 == 0 {
+                panel.setPinAnnotationToolbarVisible(true)
+                panel.contentView?.keyDown(with: makeKey(kVK_ANSI_1, chars: "1"))
+                panel.setPinAnnotationToolbarVisible(false)
+            }
+            // Force real view drawing (including cached composited image + CoreText HUD pill!) into offscreen bitmap
+            if let cv = panel.contentView {
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = sentinelCtx
+                cv.draw(cv.bounds)
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            _ = panel.currentCompositedCGImage()
+        }
+
+        for _ in 0..<15 {
+            pinMgr.cycleNextPinGroup()
+            pinMgr.toggleAllPinsVisibility()
+            pinMgr.toggleAllPinsVisibility()
+        }
+        pinMgr.toggleGlobalClickThrough()
+        pinMgr.restoreAllClickThroughPins()
+
+        // Rapid close -> undo-close recovery -> permanent destroy storm
+        let snapshotPins = Array(pinMgr.activePins.prefix(20))
+        for p in snapshotPins {
+            pinMgr.closePanel(p, permanentDestroy: false)
+        }
+        var recoveredCount = 0
+        while pinMgr.restoreLastClosedPin() {
+            recoveredCount += 1
+        }
+        expect(recoveredCount > 0 && recoveredCount <= prefs.config.recoverablePinCount, "Recoverable pin ring buffer bounded cleanly (\(recoveredCount))")
+
+        // Flush coalesced background backup and destroy all test pins cleanly
+        pinMgr.flushBackupSynchronously()
+        for p in Array(pinMgr.activePins) {
+            pinMgr.closePanel(p, permanentDestroy: true)
+        }
+        expect(pinMgr.activePins.isEmpty, "All 80 stress pins torn down cleanly with zero dangling panels")
+
+        // Phase D: 30-Cycle Rapid OCR Re-Trigger & Cancellation Storm (`ocrRunID` isolation)
+        let ocrImg = TextToImageRenderer.render(text: "Gecko Stability 104", prefs: prefs)!.cgImage
+        let ocrVM = OCRResultViewModel(cgImage: ocrImg)
+        for i in 0..<30 {
+            ocrVM.runOCR(engine: .systemVision)
+            if i % 2 == 0 {
+                ocrVM.cancelRunningTask()
+            }
+        }
+        ocrVM.runOCR(engine: .systemVision)
+        var waitTicks = 0
+        while ocrVM.isLoading && waitTicks < 150 {
+            try await Task.sleep(nanoseconds: 20_000_000)
+            waitTicks += 1
+        }
+        expect(!ocrVM.isLoading, "Final OCR run after 30 rapid re-trigger/cancel cycles settled cleanly")
+        expect(ocrVM.recognizedText.contains("Gecko") || ocrVM.recognizedText.contains("104"), "Final OCR run preserved exact latest generation result ('\(ocrVM.recognizedText)')")
+
+        print("✅ [PASS] 10/10 暴力稳定性压力测试 (5000帧 CoreText 放大镜 + 120轮高频截图/快捷键风暴 + 80张高频贴图变换 + 30次并发 OCR 取消)")
+    }
+
+    print("\n🎉 All 10 test suites (\(passedChecks) assertions) passed!")
 }
 
 let semaphore = DispatchSemaphore(value: 0)

@@ -18,6 +18,8 @@ public final class PinManager {
     public var onPinsChanged: (() -> Void)?
 
     private let prefs = AppPreferences.shared
+    private static let backupIOQueue = DispatchQueue(label: "com.gecko.pin.backup.io", qos: .utility)
+    private var coalescedBackupTask: Task<Void, Never>?
 
     private var backupDirectoryURL: URL {
         let dir = GeckoLogger.shared.baseDirectoryURL.appendingPathComponent("pin_backups", isDirectory: true)
@@ -294,10 +296,10 @@ public final class PinManager {
             closedRecoverablePins.append(panel)
             if closedRecoverablePins.count > maxRec {
                 let evicted = closedRecoverablePins.removeFirst()
-                evicted.close()
+                evicted.tearDownForPermanentClose()
             }
         } else {
-            panel.close()
+            panel.tearDownForPermanentClose()
         }
 
         saveBackupIfEnabled()
@@ -357,40 +359,83 @@ public final class PinManager {
 
     // MARK: - Auto-Backup & Restore (`常规 -> 自动备份`)
 
-    public func saveBackupIfEnabled() {
-        let dir = backupDirectoryURL
-        guard prefs.config.autoBackup else { return }
+    private struct PinBackupWriteSnapshot: Sendable {
+        let metadata: PinBackupMetadata
+        let cgImage: CGImage
+    }
 
+    /// Coalesces rapid-fire Pin mutations (60Hz scroll zoom, opacity wheel, rapid F3 spam) and performs
+    /// PNG encoding + atomic `manifest.json` writes off the Main Thread!
+    public func saveBackupIfEnabled() {
+        guard prefs.config.autoBackup else { return }
+        coalescedBackupTask?.cancel()
+        coalescedBackupTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 160_000_000)
+            guard !Task.isCancelled, let self = self else { return }
+            self.enqueueBackupWriteNow()
+        }
+    }
+
+    /// Synchronously flushes the current Pin backup snapshot (called on app quit and deterministic tests).
+    public func flushBackupSynchronously() {
+        coalescedBackupTask?.cancel()
+        coalescedBackupTask = nil
+        guard prefs.config.autoBackup else { return }
+        let dir = backupDirectoryURL
+        let snapshots = captureBackupSnapshots()
+        Self.backupIOQueue.sync {
+            Self.writeBackupSnapshots(snapshots, to: dir)
+        }
+    }
+
+    private func enqueueBackupWriteNow() {
+        guard prefs.config.autoBackup else { return }
+        let dir = backupDirectoryURL
+        let snapshots = captureBackupSnapshots()
+        Self.backupIOQueue.async {
+            Self.writeBackupSnapshots(snapshots, to: dir)
+        }
+    }
+
+    private func captureBackupSnapshots() -> [PinBackupWriteSnapshot] {
+        activePins.map { p in
+            let imgName = "\(p.pinID.uuidString).png"
+            let meta = PinBackupMetadata(
+                id: p.pinID,
+                groupIndex: p.groupIndex,
+                frameX: p.frame.origin.x,
+                frameY: p.frame.origin.y,
+                baseWidth: p.baseLogicalSize.width,
+                baseHeight: p.baseLogicalSize.height,
+                zoomScale: p.zoomScale,
+                opacity: p.pinOpacity,
+                quarterTurnsCW: p.quarterTurnsCW,
+                flipHorizontal: p.flipHorizontal,
+                flipVertical: p.flipVertical,
+                isThumbnail: p.isQuickThumbnail,
+                sourceText: p.sourceText,
+                imageFileName: imgName
+            )
+            return PinBackupWriteSnapshot(metadata: meta, cgImage: p.baseCGImage)
+        }
+    }
+
+    nonisolated private static func writeBackupSnapshots(_ snapshots: [PinBackupWriteSnapshot], to dir: URL) {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         var manifest: [PinBackupMetadata] = []
+        manifest.reserveCapacity(snapshots.count)
         var activeImageFiles = Set<String>()
 
-        for p in activePins {
-            let imgName = "\(p.pinID.uuidString).png"
+        for item in snapshots {
+            let imgName = item.metadata.imageFileName
             activeImageFiles.insert(imgName)
             let imgURL = dir.appendingPathComponent(imgName)
             if !FileManager.default.fileExists(atPath: imgURL.path) {
-                if let png = OCRService.encodePNG(p.baseCGImage) {
+                if let png = OCRService.encodePNG(item.cgImage) {
                     try? png.write(to: imgURL, options: .atomic)
                 }
             }
-            manifest.append(
-                PinBackupMetadata(
-                    id: p.pinID,
-                    groupIndex: p.groupIndex,
-                    frameX: p.frame.origin.x,
-                    frameY: p.frame.origin.y,
-                    baseWidth: p.baseLogicalSize.width,
-                    baseHeight: p.baseLogicalSize.height,
-                    zoomScale: p.zoomScale,
-                    opacity: p.pinOpacity,
-                    quarterTurnsCW: p.quarterTurnsCW,
-                    flipHorizontal: p.flipHorizontal,
-                    flipVertical: p.flipVertical,
-                    isThumbnail: p.isQuickThumbnail,
-                    sourceText: p.sourceText,
-                    imageFileName: imgName
-                )
-            )
+            manifest.append(item.metadata)
         }
 
         let manifestURL = dir.appendingPathComponent("manifest.json")
@@ -398,7 +443,6 @@ public final class PinManager {
             try? data.write(to: manifestURL, options: .atomic)
         }
 
-        // Prune stale PNG files
         if let files = try? FileManager.default.contentsOfDirectory(atPath: dir.path) {
             for f in files where f.hasSuffix(".png") && !activeImageFiles.contains(f) {
                 try? FileManager.default.removeItem(at: dir.appendingPathComponent(f))

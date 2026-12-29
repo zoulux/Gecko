@@ -32,6 +32,8 @@ public final class OCRResultViewModel: ObservableObject {
     private var originalRawText: String = ""
     private var activeTask: Task<Void, Never>?
     private var activeTranslationTask: Task<Void, Never>?
+    private var ocrRunID: UInt64 = 0
+    private var translationRunID: UInt64 = 0
 
     public var onPinText: ((String) -> Void)?
     public var onOpenOCRPreferences: (() -> Void)?
@@ -53,6 +55,8 @@ public final class OCRResultViewModel: ObservableObject {
 
     public func runOCR(engine: OCREngineType? = nil) {
         activeTask?.cancel()
+        ocrRunID &+= 1
+        let runID = ocrRunID
         let targetEngine = engine ?? AppPreferences.shared.ocrPrimaryEngine
         self.currentEngine = targetEngine
         self.recognizedText = ""
@@ -70,7 +74,7 @@ public final class OCRResultViewModel: ObservableObject {
             // 1. Run local offline QR / Barcode detection immediately (~3ms) so QR cards appear at the top without waiting for LLM!
             async let barcodeJob = OCRService.detectBarcodes(in: imageSnapshot)
             let barcodes = await barcodeJob
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.ocrRunID == runID else { return }
             self.detectedBarcodes = barcodes
             if barcodes.count >= 2 {
                 self.onRequestPanelExpand?(true)
@@ -84,7 +88,9 @@ public final class OCRResultViewModel: ObservableObject {
                     preferredEngine: targetEngine,
                     onPartialText: { [weak self] partial in
                         Task { @MainActor [weak self] in
-                            guard let self = self, self.isLoading || self.isStreamingOCR else { return }
+                            guard let self = self,
+                                  self.ocrRunID == runID,
+                                  self.isLoading || self.isStreamingOCR else { return }
                             self.recognizedText = partial
                             self.isLoading = false
                             self.isStreamingOCR = true
@@ -92,7 +98,7 @@ public final class OCRResultViewModel: ObservableObject {
                         }
                     }
                 )
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.ocrRunID == runID else { return }
                 self.originalRawText = result.text
                 self.recognizedText = result.text
                 self.isLoading = false
@@ -119,7 +125,7 @@ public final class OCRResultViewModel: ObservableObject {
                     self.copyToClipboard(autoCopied: true)
                 }
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.ocrRunID == runID else { return }
                 self.isLoading = false
                 self.isStreamingOCR = false
                 // If QR codes were already decoded locally (e.g. when LLM endpoint isn't configured), keep the QR result usable!
@@ -141,6 +147,8 @@ public final class OCRResultViewModel: ObservableObject {
     }
 
     public func cancelRunningTask() {
+        ocrRunID &+= 1
+        translationRunID &+= 1
         activeTask?.cancel()
         activeTask = nil
         activeTranslationTask?.cancel()
@@ -172,9 +180,11 @@ public final class OCRResultViewModel: ObservableObject {
     }
 
     public func closeTranslationPane() {
+        translationRunID &+= 1
         activeTranslationTask?.cancel()
         activeTranslationTask = nil
         isTranslating = false
+        isStreamingTranslation = false
         isTranslationVisible = false
         missingApplePackPair = nil
         translationErrorMessage = nil
@@ -185,6 +195,8 @@ public final class OCRResultViewModel: ObservableObject {
         guard !sourceText.isEmpty else { return }
 
         activeTranslationTask?.cancel()
+        translationRunID &+= 1
+        let tRunID = translationRunID
         isTranslationVisible = true
         isTranslating = true
         isStreamingTranslation = false
@@ -217,7 +229,9 @@ public final class OCRResultViewModel: ObservableObject {
                         config: llmCfg,
                         onPartialText: { [weak self] partial in
                             Task { @MainActor [weak self] in
-                                guard let self = self, self.isTranslating || self.isStreamingTranslation else { return }
+                                guard let self = self,
+                                      self.translationRunID == tRunID,
+                                      self.isTranslating || self.isStreamingTranslation else { return }
                                 self.translatedText = partial
                                 self.isTranslating = false
                                 self.isStreamingTranslation = true
@@ -226,13 +240,13 @@ public final class OCRResultViewModel: ObservableObject {
                     )
                 }
 
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.translationRunID == tRunID else { return }
                 self.translatedText = output.translatedText
                 self.isTranslating = false
                 self.isStreamingTranslation = false
                 self.translationStatusBadge = "\(output.pair.pairBadgeText) · \(output.engineUsed.shortBadgeName) · \(output.elapsedMs)ms"
             } catch let err as TranslationServiceError {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.translationRunID == tRunID else { return }
                 self.isTranslating = false
                 self.isStreamingTranslation = false
                 if case .applePackNotInstalled(let missingPair) = err {
@@ -243,7 +257,7 @@ public final class OCRResultViewModel: ObservableObject {
                     self.translationStatusBadge = tr("翻译未完成", "Translation failed")
                 }
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.translationRunID == tRunID else { return }
                 self.isTranslating = false
                 self.isStreamingTranslation = false
                 self.translationErrorMessage = error.localizedDescription

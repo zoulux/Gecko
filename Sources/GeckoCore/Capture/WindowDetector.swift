@@ -70,6 +70,16 @@ public final class WindowDetector {
     private var dockPID: pid_t?
     private var preparedAXApps: [pid_t: AXUIElement] = [:]
     private var activatedManualAXPIDs: Set<pid_t> = []
+    private struct HierarchyQueryCacheKey: Equatable {
+        let qx: Int
+        let qy: Int
+        let screenFrame: NSRect
+        let detectWindows: Bool
+        let detectUIElements: Bool
+    }
+    private var lastHierarchyKey: HierarchyQueryCacheKey?
+    private var lastHierarchyResult: [DetectedRegion] = []
+    private var cachedWindowAXSubtrees: [String: [DetectedRegion]] = [:]
 
     public var windowCount: Int { windows.count }
 
@@ -271,6 +281,18 @@ public final class WindowDetector {
             return [DetectedRegion(rect: screenFrame, label: "全屏")]
         }
 
+        // Quantize to 2pt cell so 120Hz micro-jitter never issues redundant synchronous AX IPC calls
+        let cacheKey = HierarchyQueryCacheKey(
+            qx: Int(floor(globalAppKitPoint.x * 0.5)),
+            qy: Int(floor(globalAppKitPoint.y * 0.5)),
+            screenFrame: screenFrame,
+            detectWindows: detectWindows,
+            detectUIElements: detectUIElements
+        )
+        if lastHierarchyKey == cacheKey, !lastHierarchyResult.isEmpty {
+            return lastHierarchyResult
+        }
+
         var regions: [DetectedRegion] = []
         let matchingWindows = windows.filter { $0.rect.contains(globalAppKitPoint) }
         let topWindow = matchingWindows.first
@@ -324,6 +346,8 @@ public final class WindowDetector {
 
         let fullScreenRegion = DetectedRegion(rect: screenFrame, label: "全屏")
         appendUniqueRegion(fullScreenRegion, into: &regions)
+        lastHierarchyKey = cacheKey
+        lastHierarchyResult = regions
         return regions
     }
 
@@ -371,13 +395,18 @@ public final class WindowDetector {
 
         // 2. Spatially-pruned `kAXWindowsAttribute` tree fallback if position hit-test returned no inner controls
         //    (e.g. when target app is inactive underneath Gecko's full-screen snip overlay).
+        //    Since the snip snapshot is frozen, cache each window's extracted AX controls once per session!
         if candidates.isEmpty {
-            candidates = collectAXTreeElementsContainingPoint(
-                appAX: appAX,
-                win: win,
-                winClipped: winClipped,
-                at: globalAppKitPoint
-            )
+            let winKey = "\(win.pid)_\(Int(win.rect.minX))_\(Int(win.rect.minY))_\(Int(win.rect.width))_\(Int(win.rect.height))"
+            let allControls: [DetectedRegion]
+            if let cached = cachedWindowAXSubtrees[winKey] {
+                allControls = cached
+            } else {
+                let fetched = collectAllAXTreeControls(appAX: appAX, win: win, winClipped: winClipped)
+                cachedWindowAXSubtrees[winKey] = fetched
+                allControls = fetched
+            }
+            candidates = allControls.filter { $0.rect.contains(globalAppKitPoint) }
         }
 
         // Sort strictly from finest control to coarsest container
@@ -390,11 +419,10 @@ public final class WindowDetector {
         return deduplicated
     }
 
-    private func collectAXTreeElementsContainingPoint(
+    private func collectAllAXTreeControls(
         appAX: AXUIElement,
         win: WindowCandidate,
-        winClipped: NSRect,
-        at globalAppKitPoint: NSPoint
+        winClipped: NSRect
     ) -> [DetectedRegion] {
         var windowsRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(appAX, kAXWindowsAttribute as CFString, &windowsRef) == .success,
@@ -403,33 +431,28 @@ public final class WindowDetector {
             return []
         }
 
-        // Pick the AXWindow matching `win.rect` (or containing cursor)
         let targetAXWindow: AXUIElement? = axWindows.first(where: { elem in
             guard let r = Self.axElementAppKitRect(elem, primaryHeight: primaryHeight) else { return false }
             return Self.nearlyEqual(r, win.rect, tolerance: 16.0)
         }) ?? axWindows.first(where: { elem in
             guard let r = Self.axElementAppKitRect(elem, primaryHeight: primaryHeight) else { return false }
-            return r.contains(globalAppKitPoint)
+            return !r.intersection(winClipped).isNull
         })
 
         guard let rootWindow = targetAXWindow else { return [] }
 
         var collected: [DetectedRegion] = []
         var visited = 0
-        let maxVisited = 160
+        let maxVisited = 240
 
         func visit(_ element: AXUIElement, depth: Int) {
-            guard visited < maxVisited, depth <= 18 else { return }
+            guard visited < maxVisited, depth <= 16 else { return }
             visited += 1
 
-            let elemRect = Self.axElementAppKitRect(element, primaryHeight: primaryHeight)
-            if let r = elemRect {
-                // Spatial pruning: skip subtrees that do not cover the cursor point
-                guard r.insetBy(dx: -4, dy: -4).contains(globalAppKitPoint) else { return }
+            if let r = Self.axElementAppKitRect(element, primaryHeight: primaryHeight) {
                 let clipped = r.intersection(winClipped)
+                guard !clipped.isNull else { return }
                 if depth > 0,
-                   !clipped.isNull,
-                   clipped.contains(globalAppKitPoint),
                    clipped.width >= 8,
                    clipped.height >= 8,
                    !Self.nearlyEqual(clipped.integral, winClipped.integral, tolerance: 4.0) {

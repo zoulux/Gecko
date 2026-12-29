@@ -29,9 +29,27 @@ public final class SnipHistoryImageStorage: @unchecked Sendable {
         return dir
     }()
 
+    private final class CancellationToken: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled: Bool = false
+
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            lock.unlock()
+        }
+
+        var isCancelled: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return cancelled
+        }
+    }
+
     public let fileURL: URL
     private let lock = NSLock()
     private var transientInMemoryImage: CGImage?
+    private let cancelToken = CancellationToken()
 
     public var hasReleasedInMemoryImage: Bool {
         lock.lock()
@@ -41,12 +59,19 @@ public final class SnipHistoryImageStorage: @unchecked Sendable {
 
     public init(id: UUID, cgImage: CGImage) {
         let url = Self.sessionDirectory.appendingPathComponent("\(id.uuidString).png")
+        let token = self.cancelToken
         self.fileURL = url
         self.transientInMemoryImage = cgImage
 
         Self.ioQueue.async { [weak self] in
+            // Skip encoding altogether if this history record was already evicted/cleared under rapid snip spam!
+            guard !token.isCancelled, self != nil else { return }
             if Self.writePNG(cgImage, to: url) {
-                self?.releaseTransientMemory()
+                if token.isCancelled {
+                    try? FileManager.default.removeItem(at: url)
+                } else {
+                    self?.releaseTransientMemory()
+                }
             }
         }
     }
@@ -92,7 +117,12 @@ public final class SnipHistoryImageStorage: @unchecked Sendable {
     }
 
     deinit {
-        try? FileManager.default.removeItem(at: fileURL)
+        let url = fileURL
+        cancelToken.cancel()
+        // Dispatch cleanup onto the same serial `ioQueue` so deletion strictly follows any in-flight write!
+        Self.ioQueue.async {
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 }
 

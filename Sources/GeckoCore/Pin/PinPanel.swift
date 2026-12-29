@@ -4,7 +4,7 @@ import CoreGraphics
 import Foundation
 import UniformTypeIdentifiers
 
-public struct PinBackupMetadata: Codable {
+public struct PinBackupMetadata: Codable, Sendable {
     public let id: UUID
     public let groupIndex: Int
     public let frameX: Double
@@ -30,21 +30,33 @@ public final class PinPanel: NSPanel {
     public private(set) var sourceText: String?
     public var lastSavedFileURL: URL?
 
+    private static let filterCIContext = CIContext(options: [.useSoftwareRenderer: false])
+
     public var zoomScale: CGFloat = 1.0
     public var pinOpacity: CGFloat = 1.0
     /// 0, 1, 2, 3 clockwise 90-degree turns (`2` key = +1 CW, `1` key = -1 CCW)
-    public var quarterTurnsCW: Int = 0
-    public var flipHorizontal: Bool = false
-    public var flipVertical: Bool = false
-    public var isGrayscale: Bool = false
-    public var isColorInverted: Bool = false
+    public var quarterTurnsCW: Int = 0 {
+        didSet { if quarterTurnsCW != oldValue { cachedDisplayCGImage = nil } }
+    }
+    public var flipHorizontal: Bool = false {
+        didSet { if flipHorizontal != oldValue { cachedDisplayCGImage = nil } }
+    }
+    public var flipVertical: Bool = false {
+        didSet { if flipVertical != oldValue { cachedDisplayCGImage = nil } }
+    }
+    public var isGrayscale: Bool = false {
+        didSet { if isGrayscale != oldValue { cachedDisplayCGImage = nil } }
+    }
+    public var isColorInverted: Bool = false {
+        didSet { if isColorInverted != oldValue { cachedDisplayCGImage = nil } }
+    }
     public var isQuickThumbnail: Bool = false
     /// Normalized sub-region (`0..1` in current unzoomed view) when right-drag region thumbnail (`选区缩略图`) is active.
     public var regionThumbnailNormalizedRect: CGRect?
     public var isClickThrough: Bool = false {
         didSet {
             ignoresMouseEvents = isClickThrough
-            pinView.needsDisplay = true
+            pinView?.needsDisplay = true
         }
     }
 
@@ -54,10 +66,12 @@ public final class PinPanel: NSPanel {
     public var onStateMutated: (() -> Void)?
 
     private let prefs: AppPreferences
-    private var pinView: PinContentView!
+    private var pinView: PinContentView?
     private let annotationHistory = AnnotationHistory()
     private let toolbarVM = SnipToolbarViewModel()
     private var attachedToolbar: SnipToolbarWindow?
+    private var cachedDisplayCGImage: CGImage?
+    private var flashTask: Task<Void, Never>?
     public private(set) var isAnnotatingOnPin: Bool = false
     public private(set) var isFlashing: Bool = false
 
@@ -97,8 +111,9 @@ public final class PinPanel: NSPanel {
         self.isReleasedWhenClosed = false
         self.alphaValue = self.pinOpacity
 
-        self.pinView = PinContentView(panel: self, history: annotationHistory, toolbarVM: toolbarVM, prefs: prefs)
-        self.contentView = pinView
+        let view = PinContentView(panel: self, history: annotationHistory, toolbarVM: toolbarVM, prefs: prefs)
+        self.pinView = view
+        self.contentView = view
 
         setupAnnotationToolbar()
     }
@@ -108,7 +123,7 @@ public final class PinPanel: NSPanel {
 
     public override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.type == .keyDown && event.modifierFlags.intersection([.command, .control]) != [] {
-            pinView.keyDown(with: event)
+            pinView?.keyDown(with: event)
             return true
         }
         return super.performKeyEquivalent(with: event)
@@ -182,7 +197,7 @@ public final class PinPanel: NSPanel {
         }
 
         setFrame(NSRect(origin: newOrigin, size: newSize), display: true)
-        pinView.showHUD(tr("缩放: \(Int(round(zoomScale * 100)))%", "Zoom: \(Int(round(zoomScale * 100)))%"))
+        pinView?.showHUD(tr("缩放: \(Int(round(zoomScale * 100)))%", "Zoom: \(Int(round(zoomScale * 100)))%"))
         repositionAttachedToolbar()
         onStateMutated?()
     }
@@ -190,7 +205,7 @@ public final class PinPanel: NSPanel {
     public func adjustOpacity(delta: CGFloat) {
         pinOpacity = max(0.10, min(1.0, pinOpacity + delta))
         alphaValue = pinOpacity
-        pinView.showHUD(tr("透明度: \(Int(round(pinOpacity * 100)))%", "Opacity: \(Int(round(pinOpacity * 100)))%"))
+        pinView?.showHUD(tr("透明度: \(Int(round(pinOpacity * 100)))%", "Opacity: \(Int(round(pinOpacity * 100)))%"))
         onStateMutated?()
     }
 
@@ -207,7 +222,7 @@ public final class PinPanel: NSPanel {
             ),
             display: true
         )
-        pinView.needsDisplay = true
+        pinView?.needsDisplay = true
         repositionAttachedToolbar()
         onStateMutated?()
     }
@@ -218,7 +233,7 @@ public final class PinPanel: NSPanel {
         } else {
             flipVertical.toggle()
         }
-        pinView.needsDisplay = true
+        pinView?.needsDisplay = true
         onStateMutated?()
     }
 
@@ -238,7 +253,7 @@ public final class PinPanel: NSPanel {
         if isQuickThumbnail {
             setPinAnnotationToolbarVisible(false)
         }
-        pinView.needsDisplay = true
+        pinView?.needsDisplay = true
         onStateMutated?()
     }
 
@@ -252,8 +267,8 @@ public final class PinPanel: NSPanel {
         regionThumbnailNormalizedRect = clamped
         let newSize = targetWindowSize
         setFrame(NSRect(origin: globalSubOrigin, size: newSize), display: true)
-        pinView.showHUD(tr("选区缩略图", "Region thumbnail"))
-        pinView.needsDisplay = true
+        pinView?.showHUD(tr("选区缩略图", "Region thumbnail"))
+        pinView?.needsDisplay = true
         onStateMutated?()
     }
 
@@ -281,27 +296,31 @@ public final class PinPanel: NSPanel {
             ),
             display: true
         )
-        pinView.showHUD("100%")
-        pinView.needsDisplay = true
+        pinView?.showHUD("100%")
+        pinView?.needsDisplay = true
         repositionAttachedToolbar()
         onStateMutated?()
     }
 
     public func flashBorder() {
+        flashTask?.cancel()
         isFlashing = true
         let origAlpha = pinOpacity
         if prefs.config.translucentOnFlash {
             alphaValue = max(0.35, origAlpha * 0.65)
         }
-        pinView.setFlashingBorder(true)
-        Task { @MainActor in
+        pinView?.setFlashingBorder(true)
+        flashTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 260_000_000)
-            self.pinView.setFlashingBorder(false)
+            guard !Task.isCancelled, let self = self else { return }
+            self.pinView?.setFlashingBorder(false)
             self.alphaValue = self.pinOpacity
             try? await Task.sleep(nanoseconds: 140_000_000)
-            self.pinView.setFlashingBorder(true)
+            guard !Task.isCancelled else { return }
+            self.pinView?.setFlashingBorder(true)
             try? await Task.sleep(nanoseconds: 240_000_000)
-            self.pinView.setFlashingBorder(false)
+            guard !Task.isCancelled else { return }
+            self.pinView?.setFlashingBorder(false)
             self.alphaValue = self.pinOpacity
             self.isFlashing = false
         }
@@ -326,7 +345,7 @@ public final class PinPanel: NSPanel {
             toolbarVM.activeTool = nil
             releaseAttachedToolbar()
         }
-        pinView.needsDisplay = true
+        pinView?.needsDisplay = true
     }
 
     fileprivate func repositionAttachedToolbar() {
@@ -339,17 +358,18 @@ public final class PinPanel: NSPanel {
         toolbarVM.allowsScreenRecording = false
         annotationHistory.onChanged = { [weak self] in
             guard let self = self else { return }
+            self.cachedDisplayCGImage = nil
             self.toolbarVM.canUndo = self.annotationHistory.canUndo
             self.toolbarVM.canRedo = self.annotationHistory.canRedo
-            self.pinView.needsDisplay = true
+            self.pinView?.needsDisplay = true
         }
         toolbarVM.onToolSelected = { [weak self] _ in
             self?.repositionAttachedToolbar()
-            self?.pinView.needsDisplay = true
+            self?.pinView?.needsDisplay = true
         }
         toolbarVM.onStyleChanged = { [weak self] _ in
             self?.repositionAttachedToolbar()
-            self?.pinView.needsDisplay = true
+            self?.pinView?.needsDisplay = true
         }
         toolbarVM.onUndo = { [weak self] in _ = self?.annotationHistory.undo() }
         toolbarVM.onRedo = { [weak self] in _ = self?.annotationHistory.redo() }
@@ -371,6 +391,7 @@ public final class PinPanel: NSPanel {
         self.baseLogicalSize = logicalSize
         self.sourceText = sourceText
         self.lastSavedFileURL = fileURL
+        self.cachedDisplayCGImage = nil
         self.annotationHistory.replaceAllWithoutUndo([])
         self.zoomScale = 1.0
         self.quarterTurnsCW = 0
@@ -389,7 +410,7 @@ public final class PinPanel: NSPanel {
             ),
             display: true
         )
-        pinView.needsDisplay = true
+        pinView?.needsDisplay = true
         repositionAttachedToolbar()
         onStateMutated?()
     }
@@ -401,14 +422,14 @@ public final class PinPanel: NSPanel {
            let cg = first.cgImage(forProposedRect: nil, context: nil, hints: nil) {
             let sz = first.size.width > 1 ? first.size : NSSize(width: cg.width / 2, height: cg.height / 2)
             replaceContent(cgImage: cg, logicalSize: sz)
-            pinView.showHUD(tr("已粘贴替换", "Replaced from clipboard"))
+            pinView?.showHUD(tr("已粘贴替换", "Replaced from clipboard"))
             return
         }
         if prefs.config.enableTextToImagePin,
            let str = pb.string(forType: .string),
            let rendered = TextToImageRenderer.render(text: str, prefs: prefs) {
             replaceContent(cgImage: rendered.cgImage, logicalSize: rendered.logicalSize, sourceText: rendered.sourceText)
-            pinView.showHUD(tr("已粘贴替换", "Replaced from clipboard"))
+            pinView?.showHUD(tr("已粘贴替换", "Replaced from clipboard"))
         }
     }
 
@@ -427,7 +448,7 @@ public final class PinPanel: NSPanel {
         let scale = screen?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
         let sz = nsImg.size.width > 1 ? nsImg.size : NSSize(width: CGFloat(cg.width) / scale, height: CGFloat(cg.height) / scale)
         replaceContent(cgImage: cg, logicalSize: sz, fileURL: url)
-        pinView.showHUD(tr("已替换为文件", "Replaced by file"))
+        pinView?.showHUD(tr("已替换为文件", "Replaced by file"))
     }
 
     public func revealInFinder() {
@@ -446,11 +467,37 @@ public final class PinPanel: NSPanel {
         }
     }
 
+    fileprivate func displayCGImage(with liveDraft: AnnotationItem?) -> CGImage {
+        if let draft = liveDraft {
+            var items = annotationHistory.items
+            items.append(draft)
+            return renderTransformedImage(annotations: items)
+        }
+        if let cached = cachedDisplayCGImage {
+            return cached
+        }
+        if annotationHistory.items.isEmpty &&
+           quarterTurnsCW == 0 &&
+           !flipHorizontal &&
+           !flipVertical &&
+           !isGrayscale &&
+           !isColorInverted {
+            return baseCGImage
+        }
+        let rendered = renderTransformedImage(annotations: annotationHistory.items)
+        cachedDisplayCGImage = rendered
+        return rendered
+    }
+
     public func currentCompositedCGImage() -> CGImage {
+        displayCGImage(with: nil)
+    }
+
+    private func renderTransformedImage(annotations: [AnnotationItem]) -> CGImage {
         var base = ImageCompositor.renderComposite(
             baseCGImage: baseCGImage,
             logicalSize: baseLogicalSize,
-            annotations: annotationHistory.items
+            annotations: annotations
         )
         if isGrayscale || isColorInverted {
             base = Self.applyColorFilters(to: base, grayscale: isGrayscale, invert: isColorInverted)
@@ -491,8 +538,7 @@ public final class PinPanel: NSPanel {
             inv.setValue(ci, forKey: kCIInputImageKey)
             if let out = inv.outputImage { ci = out }
         }
-        let ciCtx = CIContext(options: nil)
-        return ciCtx.createCGImage(ci, from: ci.extent) ?? cgImage
+        return filterCIContext.createCGImage(ci, from: ci.extent) ?? cgImage
     }
 
     public func copyImageToClipboard() {
@@ -501,7 +547,7 @@ public final class PinPanel: NSPanel {
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.writeObjects([nsImg])
-        pinView.showHUD(tr("已复制图像", "Image copied"))
+        pinView?.showHUD(tr("已复制图像", "Image copied"))
     }
 
     public func copyBackingTextOrOCR() {
@@ -509,19 +555,20 @@ public final class PinPanel: NSPanel {
             let pb = NSPasteboard.general
             pb.clearContents()
             pb.setString(src, forType: .string)
-            pinView.showHUD(tr("已复制文本", "Text copied"))
+            pinView?.showHUD(tr("已复制文本", "Text copied"))
         } else {
             guard prefs.config.enableOCR else { return }
             let cg = currentCompositedCGImage()
-            pinView.showHUD(tr("正在识别文本...", "Extracting text..."))
-            Task { @MainActor in
+            pinView?.showHUD(tr("正在识别文本...", "Extracting text..."))
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
                 if let res = try? await OCRService.recognize(cgImage: cg), !res.text.isEmpty {
                     let pb = NSPasteboard.general
                     pb.clearContents()
                     pb.setString(res.text, forType: .string)
-                    self.pinView.showHUD(tr("已复制识别文字", "OCR text copied"))
+                    self.pinView?.showHUD(tr("已复制识别文字", "OCR text copied"))
                 } else {
-                    self.pinView.showHUD(tr("未识别到文本", "No text detected"))
+                    self.pinView?.showHUD(tr("未识别到文本", "No text detected"))
                 }
             }
         }
@@ -544,7 +591,7 @@ public final class PinPanel: NSPanel {
             if let data = OutputNaming.encodeImage(cg, fileExtension: ext, quality: prefs.config.outputImageQuality) {
                 try? data.write(to: url, options: .atomic)
                 self.lastSavedFileURL = url
-                pinView.showHUD(tr("已保存", "Saved"))
+                pinView?.showHUD(tr("已保存", "Saved"))
             }
         }
     }
@@ -556,7 +603,7 @@ public final class PinPanel: NSPanel {
             pathTemplate: prefs.config.quickSavePathPattern,
             quality: prefs.config.outputImageQuality
         ) {
-            pinView.showHUD(tr("已快捷保存", "Quick saved"))
+            pinView?.showHUD(tr("已快捷保存", "Quick saved"))
             if prefs.config.quickSaveShowNotification {
                 OutputNaming.postSaveNotificationIfNeeded(url: url)
             }
@@ -573,7 +620,20 @@ public final class PinPanel: NSPanel {
     }
 
     public func hideAttachedWindows() {
+        flashTask?.cancel()
+        flashTask = nil
+        isFlashing = false
+        pinView?.cancelTransientTasks()
         releaseAttachedToolbar()
+    }
+
+    public func tearDownForPermanentClose() {
+        hideAttachedWindows()
+        cachedDisplayCGImage = nil
+        contentView = nil
+        pinView = nil
+        orderOut(nil)
+        close()
     }
 
     private func releaseAttachedToolbar() {
@@ -587,7 +647,7 @@ public final class PinPanel: NSPanel {
 // MARK: - PinContentView
 
 final class PinContentView: NSView, NSDraggingSource {
-    private unowned let panel: PinPanel
+    private weak var panel: PinPanel?
     private let history: AnnotationHistory
     private let toolbarVM: SnipToolbarViewModel
     private let prefs: AppPreferences
@@ -595,6 +655,7 @@ final class PinContentView: NSView, NSDraggingSource {
     private var isHovered: Bool = false
     private var flashingBorder: Bool = false
     private var hudMessage: String?
+    private var hudTask: Task<Void, Never>?
     private var trackingRef: NSTrackingArea?
 
     // Drag states
@@ -641,11 +702,20 @@ final class PinContentView: NSView, NSDraggingSource {
         needsDisplay = true
     }
 
+    func cancelTransientTasks() {
+        hudTask?.cancel()
+        hudTask = nil
+        hudMessage = nil
+        flashingBorder = false
+    }
+
     func showHUD(_ text: String) {
+        hudTask?.cancel()
         hudMessage = text
         needsDisplay = true
-        Task { @MainActor in
+        hudTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 950_000_000)
+            guard !Task.isCancelled, let self = self else { return }
             if self.hudMessage == text {
                 self.hudMessage = nil
                 self.needsDisplay = true
@@ -654,24 +724,10 @@ final class PinContentView: NSView, NSDraggingSource {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        guard let ctx = NSGraphicsContext.current?.cgContext,
+              let panel = panel else { return }
 
-        // Include live draft (including live path eraser!) when drawing on pin
-        var previewItems = history.items
-        if let draft = draftAnnotation {
-            previewItems.append(draft)
-        }
-        let baseComposite = ImageCompositor.renderComposite(
-            baseCGImage: panel.baseCGImage,
-            logicalSize: panel.baseLogicalSize,
-            annotations: previewItems
-        )
-        let cg: CGImage = {
-            if panel.quarterTurnsCW == 0 && !panel.flipHorizontal && !panel.flipVertical {
-                return baseComposite
-            }
-            return panel.currentCompositedCGImage()
-        }()
+        let cg = panel.displayCGImage(with: draftAnnotation)
         ctx.saveGState()
         ctx.interpolationQuality = prefs.config.pinSmoothScaling ? .high : .none
 
@@ -725,17 +781,28 @@ final class PinContentView: NSView, NSDraggingSource {
         ctx.setLineWidth(lineWidth)
         ctx.stroke(bounds.insetBy(dx: lineWidth * 0.5, dy: lineWidth * 0.5))
 
-        // Transient HUD pill (Zoom / Opacity / Copied)
+        // Transient HUD pill (Zoom / Opacity / Copied) — pure CoreText, zero UIFoundation!
         if let msg = hudMessage {
-            let font = prefs.uiNSFont(scale: 0.86, weight: .semibold, monospacedDigits: true)
-            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.white]
-            let sz = (msg as NSString).size(withAttributes: attrs)
-            let pillRect = CGRect(x: 8, y: max(6, bounds.height - sz.height - 14), width: sz.width + 14, height: sz.height + 6)
-            let path = CGPath(roundedRect: pillRect, cornerWidth: 5, cornerHeight: 5, transform: nil)
-            ctx.setFillColor(NSColor.black.withAlphaComponent(0.76).cgColor)
-            ctx.addPath(path)
-            ctx.fillPath()
-            (msg as NSString).draw(at: NSPoint(x: pillRect.minX + 7, y: pillRect.minY + 3), withAttributes: attrs)
+            let ctFont = CoreTextRenderer.uiFont(prefs: prefs, scale: 0.86, weight: .semibold, monospacedDigits: true)
+            let white = NSColor.white.cgColor
+            if let (line, metrics) = CoreTextRenderer.makeLine(msg, font: ctFont, color: white) {
+                let pillRect = CGRect(
+                    x: 8,
+                    y: max(6, bounds.height - metrics.height - 14),
+                    width: metrics.width + 14,
+                    height: metrics.height + 6
+                )
+                let path = CGPath(roundedRect: pillRect, cornerWidth: 5, cornerHeight: 5, transform: nil)
+                ctx.setFillColor(NSColor.black.withAlphaComponent(0.76).cgColor)
+                ctx.addPath(path)
+                ctx.fillPath()
+                CoreTextRenderer.drawPreparedLine(
+                    line,
+                    metrics: metrics,
+                    atBottomLeft: CGPoint(x: pillRect.minX + 7, y: pillRect.minY + 3),
+                    in: ctx
+                )
+            }
         }
     }
 
@@ -752,6 +819,7 @@ final class PinContentView: NSView, NSDraggingSource {
     }
 
     override func mouseDown(with event: NSEvent) {
+        guard let panel = panel else { return }
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(self)
 
@@ -806,6 +874,7 @@ final class PinContentView: NSView, NSDraggingSource {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        guard let panel = panel else { return }
         if let anchor = optionFileDragAnchorLocal, !didStartExternalFileDrag {
             let curr = convert(event.locationInWindow, from: nil)
             if hypot(curr.x - anchor.x, curr.y - anchor.y) >= 4 {
@@ -847,7 +916,7 @@ final class PinContentView: NSView, NSDraggingSource {
             needsDisplay = true
         }
         if windowDragStartGlobal != nil {
-            panel.onStateMutated?()
+            panel?.onStateMutated?()
         }
         windowDragStartGlobal = nil
         windowStartOrigin = nil
@@ -858,6 +927,7 @@ final class PinContentView: NSView, NSDraggingSource {
     // MARK: - Native Drag & Drop (`贴图 -> 行为 -> 拖放操作时保留原贴图` / `keepOriginalOnDragDrop`)
 
     private func startExternalImageDragSession(with event: NSEvent) {
+        guard let panel = panel else { return }
         let cg = panel.currentCompositedCGImage()
         guard let pngData = OCRService.encodePNG(cg) else { return }
         let fileName = OutputNaming.expandPattern(prefs.config.manualSavePattern)
@@ -876,6 +946,7 @@ final class PinContentView: NSView, NSDraggingSource {
     }
 
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        guard let panel = panel else { return }
         if !operation.isEmpty && !prefs.config.keepOriginalOnDragDrop {
             panel.onRequestClose?(panel, false)
         }
@@ -904,7 +975,8 @@ final class PinContentView: NSView, NSDraggingSource {
             loadedImage = firstImg
         }
 
-        guard let nsImg = loadedImage,
+        guard let panel = panel,
+              let nsImg = loadedImage,
               let cg = nsImg.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
             return false
         }
@@ -927,6 +999,7 @@ final class PinContentView: NSView, NSDraggingSource {
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        guard let panel = panel else { return }
         panel.makeKeyAndOrderFront(nil)
         if handleConfiguredClickTrigger(.rightClick, flags: event.modifierFlags) {
             return
@@ -936,7 +1009,7 @@ final class PinContentView: NSView, NSDraggingSource {
     }
 
     override func rightMouseDragged(with event: NSEvent) {
-        guard rightDragStartLocal != nil else { return }
+        guard let panel = panel, rightDragStartLocal != nil else { return }
         let cfg = prefs.config
         guard cfg.mouseRegionThumbnailPin.matches(trigger: .rightDrag, flags: event.modifierFlags),
               !panel.isQuickThumbnail else { return }
@@ -953,7 +1026,7 @@ final class PinContentView: NSView, NSDraggingSource {
             rightDragCurrentLocal = nil
             needsDisplay = true
         }
-        if let start = rightDragStartLocal, let end = rightDragCurrentLocal, bounds.width > 1, bounds.height > 1 {
+        if let panel = panel, let start = rightDragStartLocal, let end = rightDragCurrentLocal, bounds.width > 1, bounds.height > 1 {
             let subRect = CGRect(
                 x: max(0, min(start.x, end.x)) / bounds.width,
                 y: max(0, min(start.y, end.y)) / bounds.height,
@@ -969,6 +1042,7 @@ final class PinContentView: NSView, NSDraggingSource {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        guard let panel = panel else { return }
         let delta = event.scrollingDeltaY != 0 ? event.scrollingDeltaY : event.deltaY
         guard abs(delta) > 0.01 else { return }
 
@@ -995,6 +1069,7 @@ final class PinContentView: NSView, NSDraggingSource {
     }
 
     override func magnify(with event: NSEvent) {
+        guard let panel = panel else { return }
         let factor = max(0.5, min(2.0, 1.0 + event.magnification))
         let localPt = convert(event.locationInWindow, from: nil)
         panel.applyZoom(multiplier: factor, anchorInWindow: localPt)
@@ -1002,6 +1077,7 @@ final class PinContentView: NSView, NSDraggingSource {
 
     /// Evaluates `控制 -> 鼠标` click bindings in top-to-bottom priority order!
     private func handleConfiguredClickTrigger(_ trigger: PinMouseTrigger, flags: NSEvent.ModifierFlags) -> Bool {
+        guard let panel = panel else { return false }
         let cfg = prefs.config
         if cfg.mouseClosePin.matches(trigger: trigger, flags: flags) {
             panel.onRequestClose?(panel, false)
@@ -1025,6 +1101,7 @@ final class PinContentView: NSView, NSDraggingSource {
     // MARK: - Keyboard Controls on Focused Pin
 
     override func keyDown(with event: NSEvent) {
+        guard let panel = panel else { return }
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         let hasCmdOrCtrl = flags.contains(.command) || flags.contains(.control)
         let keyCode = Int(event.keyCode)
@@ -1143,6 +1220,7 @@ final class PinContentView: NSView, NSDraggingSource {
     // MARK: - 1:1 Snipaste Pin Right-Click Context Menu
 
     private func presentContextMenu(with event: NSEvent) {
+        guard let panel = panel else { return }
         let menu = NSMenu(title: tr("贴图菜单", "Pin Menu"))
 
         // Group 1: 复制图像 / 图像另存为...
@@ -1281,17 +1359,19 @@ final class PinContentView: NSView, NSDraggingSource {
         return item
     }
 
-    @objc private func ctxCopyImage() { panel.copyImageToClipboard() }
-    @objc private func ctxOCR() { panel.triggerOCR() }
-    @objc private func ctxSaveAs() { panel.saveAsFile() }
-    @objc private func ctxQuickSave() { panel.quickSave() }
-    @objc private func ctxPrint() { panel.printPin() }
-    @objc private func ctxToggleAnnotate() { panel.togglePinAnnotationToolbar() }
+    @objc private func ctxCopyImage() { panel?.copyImageToClipboard() }
+    @objc private func ctxOCR() { panel?.triggerOCR() }
+    @objc private func ctxSaveAs() { panel?.saveAsFile() }
+    @objc private func ctxQuickSave() { panel?.quickSave() }
+    @objc private func ctxPrint() { panel?.printPin() }
+    @objc private func ctxToggleAnnotate() { panel?.togglePinAnnotationToolbar() }
     @objc private func ctxToggleShadow() {
+        guard let panel = panel else { return }
         panel.hasShadow.toggle()
         panel.invalidateShadow()
     }
     @objc private func ctxSetZoom(_ sender: NSMenuItem) {
+        guard let panel = panel else { return }
         let target: CGFloat = (sender.tag == 33) ? (1.0 / 3.0) : (CGFloat(sender.tag) / 100.0)
         panel.applyZoom(multiplier: target / max(0.05, panel.zoomScale), anchorInWindow: nil)
     }
@@ -1300,35 +1380,46 @@ final class PinContentView: NSView, NSDraggingSource {
         needsDisplay = true
     }
     @objc private func ctxToggleGrayscale() {
-        panel.isGrayscale.toggle()
+        panel?.isGrayscale.toggle()
         needsDisplay = true
     }
     @objc private func ctxToggleInvert() {
-        panel.isColorInverted.toggle()
+        panel?.isColorInverted.toggle()
         needsDisplay = true
     }
     @objc private func ctxSetOpacity(_ sender: NSMenuItem) {
+        guard let panel = panel else { return }
         let target = CGFloat(sender.tag) / 100.0
         panel.adjustOpacity(delta: target - panel.pinOpacity)
     }
-    @objc private func ctxRotateCCW() { panel.rotate90(clockwise: false) }
-    @objc private func ctxRotateCW() { panel.rotate90(clockwise: true) }
-    @objc private func ctxFlipH() { panel.toggleFlip(horizontal: true) }
-    @objc private func ctxFlipV() { panel.toggleFlip(horizontal: false) }
-    @objc private func ctxPasteReplace() { panel.pasteReplaceFromClipboard() }
-    @objc private func ctxReplaceWithFile() { panel.replaceWithImageFile() }
-    @objc private func ctxMoveGroup(_ sender: NSMenuItem) { panel.onRequestMoveGroup?(panel, sender.tag) }
-    @objc private func ctxRevealInFinder() { panel.revealInFinder() }
-    @objc private func ctxToggleThumb() { panel.toggleQuickThumbnail() }
-    @objc private func ctxReset() { panel.resetPin() }
-    @objc private func ctxClickThrough() { panel.isClickThrough.toggle() }
+    @objc private func ctxRotateCCW() { panel?.rotate90(clockwise: false) }
+    @objc private func ctxRotateCW() { panel?.rotate90(clockwise: true) }
+    @objc private func ctxFlipH() { panel?.toggleFlip(horizontal: true) }
+    @objc private func ctxFlipV() { panel?.toggleFlip(horizontal: false) }
+    @objc private func ctxPasteReplace() { panel?.pasteReplaceFromClipboard() }
+    @objc private func ctxReplaceWithFile() { panel?.replaceWithImageFile() }
+    @objc private func ctxMoveGroup(_ sender: NSMenuItem) {
+        guard let panel = panel else { return }
+        panel.onRequestMoveGroup?(panel, sender.tag)
+    }
+    @objc private func ctxRevealInFinder() { panel?.revealInFinder() }
+    @objc private func ctxToggleThumb() { panel?.toggleQuickThumbnail() }
+    @objc private func ctxReset() { panel?.resetPin() }
+    @objc private func ctxClickThrough() { panel?.isClickThrough.toggle() }
     @objc private func ctxCopyDimensions() {
+        guard let panel = panel else { return }
         let txt = "\(Int(round(panel.frame.width))) × \(Int(round(panel.frame.height)))"
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(txt, forType: .string)
         showHUD(tr("已复制尺寸", "Dimensions copied"))
     }
-    @objc private func ctxClose() { panel.onRequestClose?(panel, false) }
-    @objc private func ctxDestroy() { panel.onRequestClose?(panel, true) }
+    @objc private func ctxClose() {
+        guard let panel = panel else { return }
+        panel.onRequestClose?(panel, false)
+    }
+    @objc private func ctxDestroy() {
+        guard let panel = panel else { return }
+        panel.onRequestClose?(panel, true)
+    }
 }

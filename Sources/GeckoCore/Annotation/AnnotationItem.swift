@@ -466,41 +466,40 @@ public enum AnnotationRenderer {
     }
 
     public static func measureText(_ text: String, fontSize: CGFloat) -> CGSize {
-        let font = NSFont.systemFont(ofSize: max(10, fontSize), weight: .medium)
-        let attrs: [NSAttributedString.Key: Any] = [.font: font]
-        let size = (text as NSString).boundingRect(
-            with: NSSize(width: 1200, height: 1200),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: attrs
-        ).size
-        return CGSize(width: ceil(max(16, size.width)), height: ceil(max(fontSize * 1.25, size.height)))
+        let clampedSize = max(10, fontSize)
+        let ctFont = CoreTextRenderer.systemFont(size: clampedSize, weight: .medium)
+        let measured = CoreTextRenderer.measureTextBlock(
+            text,
+            font: ctFont,
+            maxWidth: 1200,
+            maxHeight: 1200
+        )
+        return CGSize(
+            width: ceil(max(16, measured.width)),
+            height: ceil(max(clampedSize * 1.25, measured.height))
+        )
     }
 
     private static func drawTextItem(_ item: AnnotationItem, in ctx: CGContext) {
-        let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = nsCtx
-        defer { NSGraphicsContext.restoreGraphicsState() }
-
-        let font = NSFont.systemFont(ofSize: max(10, item.style.fontSize), weight: .medium)
-        let shadow = NSShadow()
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.45)
-        shadow.shadowBlurRadius = 2.0
-        shadow.shadowOffset = NSSize(width: 0, height: -1)
-
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: item.style.nsColor,
-            .shadow: shadow
-        ]
+        let clampedSize = max(10, item.style.fontSize)
+        let ctFont = CoreTextRenderer.systemFont(size: clampedSize, weight: .medium)
         let size = measureText(item.text, fontSize: item.style.fontSize)
-        let drawRect = NSRect(
+        let drawRect = CGRect(
             x: item.startPoint.x,
-            y: item.startPoint.y - size.height,
-            width: size.width + 6,
-            height: size.height
+            y: item.startPoint.y - size.height - 2,
+            width: size.width + 8,
+            height: size.height + 4
         )
-        (item.text as NSString).draw(with: drawRect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrs)
+        CoreTextRenderer.drawTextBlock(
+            item.text,
+            in: drawRect,
+            font: ctFont,
+            color: item.style.nsColor.cgColor,
+            shadowColor: NSColor.black.withAlphaComponent(0.45).cgColor,
+            shadowOffset: CGSize(width: 0, height: -1),
+            shadowBlur: 2.0,
+            ctx: ctx
+        )
     }
 
     private static func drawCounterBadge(_ item: AnnotationItem, in ctx: CGContext) {
@@ -522,27 +521,19 @@ public enum AnnotationRenderer {
         ctx.setLineWidth(1.8)
         ctx.strokeEllipse(in: circleRect)
 
-        let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = nsCtx
-        defer { NSGraphicsContext.restoreGraphicsState() }
-
-        let label = "\(item.counterNumber)" as NSString
-        let font = NSFont.systemFont(ofSize: radius * 1.1, weight: .bold)
+        let label = "\(item.counterNumber)"
+        let ctFont = CoreTextRenderer.systemFont(size: radius * 1.1, weight: .bold)
         let lum = item.style.nsColor.usingColorSpace(.sRGB).map {
             0.299 * $0.redComponent + 0.587 * $0.greenComponent + 0.114 * $0.blueComponent
         } ?? 0.3
-        let textColor: NSColor = lum > 0.72 ? .black : .white
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: textColor
-        ]
-        let textSize = label.size(withAttributes: attrs)
-        let textPoint = NSPoint(
-            x: item.startPoint.x - textSize.width * 0.5,
-            y: item.startPoint.y - textSize.height * 0.5
+        let textColor: CGColor = lum > 0.72 ? NSColor.black.cgColor : NSColor.white.cgColor
+        CoreTextRenderer.drawCenteredLine(
+            label,
+            centeredAt: item.startPoint,
+            font: ctFont,
+            color: textColor,
+            in: ctx
         )
-        label.draw(at: textPoint, withAttributes: attrs)
     }
 
     public static func addMosaicClipPath(for item: AnnotationItem, in ctx: CGContext) {

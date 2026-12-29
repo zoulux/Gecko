@@ -1,8 +1,14 @@
 import AppKit
 import CoreGraphics
+import CoreText
 import Foundation
 
 public enum MagnifierRenderer {
+    private static let monoFont: CTFont = CoreTextRenderer.monospacedSystemFont(size: 10.5, weight: .medium)
+    private static let hintFont: CTFont = CoreTextRenderer.systemFont(size: 9.5, weight: .regular)
+    private static let primaryTextCGColor: CGColor = NSColor.white.withAlphaComponent(0.92).cgColor
+    private static let hintTextCGColor: CGColor = NSColor.white.withAlphaComponent(0.58).cgColor
+
     /// Draws Snipaste's 15x15 physical pixel loupe + coordinate/size & RGB/HEX readout near the cursor,
     /// automatically flipping quadrants near monitor edges.
     public static func draw(
@@ -175,7 +181,7 @@ public enum MagnifierRenderer {
         ctx.addLine(to: CGPoint(x: cardRect.maxX, y: gridRect.minY))
         ctx.strokePath()
 
-        // Text info inside footer
+        // Text info inside footer (pure CoreText — zero UIFoundation / NSGraphicsContext swapping!)
         let centerRGB = snapshot.pixelBuffer.pixelAt(x: centerPX, y: centerPY)
         let colorStr = prefs.formatPixelColor(centerRGB)
         let coordText: String
@@ -185,21 +191,12 @@ public enum MagnifierRenderer {
             coordText = "(\(centerPX), \(centerPY))"
         }
 
-        let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = nsCtx
-        defer { NSGraphicsContext.restoreGraphicsState() }
-
-        let monoFont = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .medium)
-        let hintFont = NSFont.systemFont(ofSize: 9.5, weight: .regular)
-
-        let line1Attrs: [NSAttributedString.Key: Any] = [
-            .font: monoFont,
-            .foregroundColor: NSColor.white.withAlphaComponent(0.92)
-        ]
-        (coordText as NSString).draw(
-            at: NSPoint(x: cardRect.minX + 8, y: gridRect.minY - 17),
-            withAttributes: line1Attrs
+        CoreTextRenderer.drawLine(
+            coordText,
+            atBottomLeft: CGPoint(x: cardRect.minX + 8, y: gridRect.minY - 17),
+            font: Self.monoFont,
+            color: Self.primaryTextCGColor,
+            in: ctx
         )
 
         // Swatch chip + color value
@@ -210,19 +207,21 @@ public enum MagnifierRenderer {
         ctx.setLineWidth(1.0)
         ctx.stroke(swatchRect)
 
-        (colorStr as NSString).draw(
-            at: NSPoint(x: swatchRect.maxX + 6, y: gridRect.minY - 36),
-            withAttributes: line1Attrs
+        CoreTextRenderer.drawLine(
+            colorStr,
+            atBottomLeft: CGPoint(x: swatchRect.maxX + 6, y: gridRect.minY - 36),
+            font: Self.monoFont,
+            color: Self.primaryTextCGColor,
+            in: ctx
         )
 
         if showHints {
-            let hintAttrs: [NSAttributedString.Key: Any] = [
-                .font: hintFont,
-                .foregroundColor: NSColor.white.withAlphaComponent(0.58)
-            ]
-            (tr("Shift 切换 · C 复制色值", "Shift: RGB/HEX · C: Copy") as NSString).draw(
-                at: NSPoint(x: cardRect.minX + 8, y: cardRect.minY + 6),
-                withAttributes: hintAttrs
+            CoreTextRenderer.drawLine(
+                tr("Shift 切换 · C 复制色值", "Shift: RGB/HEX · C: Copy"),
+                atBottomLeft: CGPoint(x: cardRect.minX + 8, y: cardRect.minY + 6),
+                font: Self.hintFont,
+                color: Self.hintTextCGColor,
+                in: ctx
             )
         }
 

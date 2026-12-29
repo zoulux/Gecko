@@ -56,6 +56,10 @@ public final class SnipSessionController: SnipCanvasDelegate {
     private var captureGeneration: UInt64 = 0
     private var globalMouseMonitor: Any?
     private var localMouseMonitor: Any?
+    private var isCursorHiddenBySnip: Bool = false
+    private var isEndingSnip: Bool = false
+    private var isSyntheticTestSession: Bool = false
+    private var activeSystemSnipProcess: Process?
 
     private let prefs = AppPreferences.shared
 
@@ -166,13 +170,17 @@ public final class SnipSessionController: SnipCanvasDelegate {
     private func startZeroPermissionSystemSnip(mode: SnipLaunchMode) {
         guard !isSnipping else { return }
         isSnipping = true
+        captureGeneration &+= 1
+        let gen = captureGeneration
         let tempPNG = FileManager.default.temporaryDirectory
             .appendingPathComponent("gecko_sys_snip_\(UUID().uuidString).png")
 
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        proc.arguments = ["-i", "-x", tempPNG.path]
+        self.activeSystemSnipProcess = proc
+
         Task.detached(priority: .userInitiated) {
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            proc.arguments = ["-i", "-x", tempPNG.path]
             try? proc.run()
             proc.waitUntilExit()
 
@@ -187,6 +195,10 @@ public final class SnipSessionController: SnipCanvasDelegate {
             try? FileManager.default.removeItem(at: tempPNG)
 
             await MainActor.run {
+                if self.activeSystemSnipProcess === proc {
+                    self.activeSystemSnipProcess = nil
+                }
+                guard self.captureGeneration == gen else { return }
                 self.isSnipping = false
                 guard let cgImg = captured else {
                     PinManager.shared.setTemporarilyHiddenForSnip(false)
@@ -316,6 +328,43 @@ public final class SnipSessionController: SnipCanvasDelegate {
         self.canvasViews = newViews
     }
 
+    /// Deterministic test entry point that mounts a live `SnipSessionController` session with pre-rendered
+    /// `DisplaySnapshot`s and `WindowDetector` (used by brute-force stability & hotkey chaos tests).
+    public func startSyntheticSnipForTesting(
+        snapshots: [DisplaySnapshot],
+        detector: WindowDetector,
+        mode: SnipLaunchMode = .normal
+    ) {
+        if isSnipping {
+            endSnip()
+        }
+        guard !snapshots.isEmpty else { return }
+        let shouldHidePins = prefs.config.hidePinsDuringSnip
+        if shouldHidePins {
+            PinManager.shared.setTemporarilyHiddenForSnip(true)
+        }
+        self.isEndingSnip = false
+        self.isSyntheticTestSession = true
+        self.isSnipping = true
+        self.launchMode = mode
+        self.captureGeneration &+= 1
+        self.presentOverlays(with: snapshots, detector: detector, mode: mode)
+    }
+
+    private func setSnipCursorHidden(_ hidden: Bool) {
+        if hidden {
+            if !isCursorHiddenBySnip {
+                NSCursor.hide()
+                isCursorHiddenBySnip = true
+            }
+        } else {
+            if isCursorHiddenBySnip {
+                NSCursor.unhide()
+                isCursorHiddenBySnip = false
+            }
+        }
+    }
+
     private func activateAndShowActiveOverlays() {
         NSApp.activate(ignoringOtherApps: true)
         for win in overlays {
@@ -327,8 +376,9 @@ public final class SnipSessionController: SnipCanvasDelegate {
         }
 
         if prefs.config.completelyDisableCursor {
-            NSCursor.hide()
+            setSnipCursorHidden(true)
         } else {
+            setSnipCursorHidden(false)
             NSCursor.crosshair.set()
         }
 
@@ -337,6 +387,11 @@ public final class SnipSessionController: SnipCanvasDelegate {
     }
 
     private func tearDownOverlayWindowsOnly() {
+        for cv in canvasViews {
+            cv.discardInlineText()
+            cv.releaseCachedFilterImages()
+            cv.delegate = nil
+        }
         for win in overlays {
             win.contentView = nil
             win.orderOut(nil)
@@ -421,13 +476,21 @@ public final class SnipSessionController: SnipCanvasDelegate {
     }
 
     public func endSnip() {
-        guard isSnipping else { return }
+        guard isSnipping, !isEndingSnip else { return }
+        isEndingSnip = true
+        defer { isEndingSnip = false }
+
+        if let proc = activeSystemSnipProcess {
+            activeSystemSnipProcess = nil
+            if proc.isRunning {
+                proc.terminate()
+            }
+        }
+
         for cv in canvasViews {
-            cv.commitInlineTextIfNeeded()
+            cv.discardInlineText()
         }
-        if prefs.config.completelyDisableCursor {
-            NSCursor.unhide()
-        }
+        setSnipCursorHidden(false)
         NSCursor.arrow.set()
         HotkeyManager.shared.unregisterTransientEscape()
         HotkeyManager.shared.unregisterTransientLongShotKeys()
@@ -456,6 +519,8 @@ public final class SnipSessionController: SnipCanvasDelegate {
         detectedRegion = nil
         draftAnnotation = nil
         selectedAnnotationID = nil
+        dragOp = .none
+        isSyntheticTestSession = false
         isSnipping = false
         PinManager.shared.setTemporarilyHiddenForSnip(false)
     }
@@ -535,7 +600,7 @@ public final class SnipSessionController: SnipCanvasDelegate {
     }
 
     private func updateToolbarVisibilityAndPosition() {
-        guard isSnipping, sessionPhase == .selected, !isToolbarHiddenBySpace, let selRect = selectionGlobalRect, selRect.width >= 4, selRect.height >= 4 else {
+        guard isSnipping, !isEndingSnip, sessionPhase == .selected, !isToolbarHiddenBySpace, let selRect = selectionGlobalRect, selRect.width >= 4, selRect.height >= 4 else {
             toolbarWindow?.orderOut(nil)
             return
         }
@@ -1195,10 +1260,13 @@ public final class SnipSessionController: SnipCanvasDelegate {
         let dy: CGFloat = (keyCode == kVK_DownArrow) ? -1 : ((keyCode == kVK_UpArrow) ? 1 : 0)
 
         if sessionPhase == .detecting {
-            // Warp mouse cursor by 1 pixel for exact pixel color picking!
+            // Warp mouse cursor by 1 pixel for exact pixel color picking (and clear macOS's 250ms post-warp suppression)!
             let nextAppKit = NSPoint(x: cursorGlobalPoint.x + dx, y: cursorGlobalPoint.y + dy)
-            let cgPt = CoordinateConverter.appKitPointToCG(nextAppKit)
-            CGWarpMouseCursorPosition(cgPt)
+            if !isSyntheticTestSession {
+                let cgPt = CoordinateConverter.appKitPointToCG(nextAppKit)
+                CGWarpMouseCursorPosition(cgPt)
+                CGAssociateMouseAndMouseCursorPosition(1)
+            }
             cursorGlobalPoint = nextAppKit
             updateDetectedRegion(at: nextAppKit)
             refreshAllCanvases()

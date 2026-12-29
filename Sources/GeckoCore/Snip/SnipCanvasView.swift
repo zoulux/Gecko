@@ -147,13 +147,32 @@ public final class SnipCanvasView: NSView, NSTextFieldDelegate {
         guard let tf = inlineTextField else { return }
         let text = tf.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let anchor = inlineTextAnchorLocal
+        tf.delegate = nil
         tf.removeFromSuperview()
         inlineTextField = nil
-        window?.makeFirstResponder(self)
+        if let win = window, win.isVisible {
+            win.makeFirstResponder(self)
+        }
         if !text.isEmpty {
             delegate?.canvasDidCommitInlineText(text, at: anchor)
         }
         needsDisplay = true
+    }
+
+    public func discardInlineText() {
+        guard let tf = inlineTextField else { return }
+        tf.delegate = nil
+        tf.removeFromSuperview()
+        inlineTextField = nil
+        if let win = window, win.isVisible {
+            win.makeFirstResponder(self)
+        }
+        needsDisplay = true
+    }
+
+    public func releaseCachedFilterImages() {
+        cachedPixelatedBase = nil
+        cachedBlurredBase = nil
     }
 
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
@@ -417,14 +436,13 @@ public final class SnipCanvasView: NSView, NSTextFieldDelegate {
             text += "  \(short)"
         }
 
-        let font = prefs.uiNSFont(scale: 0.92, weight: .medium, monospacedDigits: true)
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: NSColor.white.withAlphaComponent(0.95)
-        ]
-        let textSize = (text as NSString).size(withAttributes: attrs)
-        let badgeW = textSize.width + 16
-        let badgeH = textSize.height + 8
+        let ctFont = CoreTextRenderer.uiFont(prefs: prefs, scale: 0.92, weight: .medium, monospacedDigits: true)
+        let textColor = NSColor.white.withAlphaComponent(0.95).cgColor
+        guard let (line, metrics) = CoreTextRenderer.makeLine(text, font: ctFont, color: textColor) else {
+            return
+        }
+        let badgeW = metrics.width + 16
+        let badgeH = metrics.height + 8
 
         var bx = max(4, min(bounds.maxX - badgeW - 4, localRect.minX))
         var by = localRect.maxY + 8
@@ -445,9 +463,11 @@ public final class SnipCanvasView: NSView, NSTextFieldDelegate {
         ctx.strokePath()
         ctx.restoreGState()
 
-        (text as NSString).draw(
-            at: NSPoint(x: badgeRect.minX + 8, y: badgeRect.minY + 4),
-            withAttributes: attrs
+        CoreTextRenderer.drawPreparedLine(
+            line,
+            metrics: metrics,
+            atBottomLeft: CGPoint(x: badgeRect.minX + 8, y: badgeRect.minY + 4),
+            in: ctx
         )
     }
 

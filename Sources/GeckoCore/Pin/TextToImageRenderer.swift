@@ -68,33 +68,33 @@ public enum TextToImageRenderer {
         let maxContentWidth = CGFloat(max(80, cfg.textPinMaxWidth)) - padding * 2
         let bgColor = NSColor.fromHex(cfg.textPinBackgroundHex) ?? .white
         let fgColor = NSColor.fromHex(cfg.textPinTextColorHex) ?? .black
-        let font = NSFont(name: cfg.textPinFontName, size: CGFloat(cfg.textPinFontSize))
-            ?? NSFont.systemFont(ofSize: CGFloat(max(9, cfg.textPinFontSize)))
+        let fontSize = CGFloat(max(9, cfg.textPinFontSize))
+        let ctFont = CoreTextRenderer.namedOrSystemFont(name: cfg.textPinFontName, size: fontSize)
 
-        let attrString: NSAttributedString
-        if !cfg.ignoreHTMLWhenConvertingText, let htmlAttr = attributedHTML, htmlAttr.length > 0 {
-            attrString = htmlAttr
+        let useRichHTML = (!cfg.ignoreHTMLWhenConvertingText && attributedHTML != nil && (attributedHTML?.length ?? 0) > 0)
+        let measuredSize: CGSize
+        if useRichHTML, let htmlAttr = attributedHTML {
+            let framesetter = CTFramesetterCreateWithAttributedString(htmlAttr as CFAttributedString)
+            var fitRange = CFRange(location: 0, length: 0)
+            measuredSize = CTFramesetterSuggestFrameSizeWithConstraints(
+                framesetter,
+                CFRange(location: 0, length: 0),
+                nil,
+                CGSize(width: maxContentWidth, height: 10_000),
+                &fitRange
+            )
         } else {
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.lineSpacing = 3
-            paragraph.lineBreakMode = .byWordWrapping
-            attrString = NSAttributedString(
-                string: text,
-                attributes: [
-                    .font: font,
-                    .foregroundColor: fgColor,
-                    .paragraphStyle: paragraph
-                ]
+            measuredSize = CoreTextRenderer.measureTextBlock(
+                text,
+                font: ctFont,
+                maxWidth: maxContentWidth,
+                maxHeight: 10_000,
+                lineSpacing: 3.0
             )
         }
 
-        let measured = attrString.boundingRect(
-            with: NSSize(width: maxContentWidth, height: 10000),
-            options: [.usesLineFragmentOrigin, .usesFontLeading]
-        )
-
-        let logicalW = min(CGFloat(cfg.textPinMaxWidth), ceil(max(48, measured.width)) + padding * 2)
-        let logicalH = min(CGFloat(cfg.pinMaxWindowSize), ceil(max(24, measured.height)) + padding * 2)
+        let logicalW = min(CGFloat(cfg.textPinMaxWidth), ceil(max(48, measuredSize.width)) + padding * 2)
+        let logicalH = min(CGFloat(cfg.pinMaxWindowSize), ceil(max(24, measuredSize.height)) + padding * 2)
         let scale = max(2.0, scaleFactor)
         let pixelW = max(1, Int(round(logicalW * scale)))
         let pixelH = max(1, Int(round(logicalH * scale)))
@@ -116,14 +116,19 @@ public enum TextToImageRenderer {
         ctx.setFillColor(bgColor.cgColor)
         ctx.fill(CGRect(x: 0, y: 0, width: logicalW, height: logicalH))
 
-        let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = nsCtx
-        attrString.draw(
-            with: NSRect(x: padding, y: padding, width: logicalW - padding * 2, height: logicalH - padding * 2),
-            options: [.usesLineFragmentOrigin, .usesFontLeading]
-        )
-        NSGraphicsContext.restoreGraphicsState()
+        let textRect = CGRect(x: padding, y: padding, width: logicalW - padding * 2, height: logicalH - padding * 2)
+        if useRichHTML, let htmlAttr = attributedHTML {
+            CoreTextRenderer.drawAttributedTextBlock(htmlAttr as CFAttributedString, in: textRect, ctx: ctx)
+        } else {
+            CoreTextRenderer.drawTextBlock(
+                text,
+                in: textRect,
+                font: ctFont,
+                color: fgColor.cgColor,
+                lineSpacing: 3.0,
+                ctx: ctx
+            )
+        }
 
         guard let cgImg = ctx.makeImage() else { return nil }
         return RenderedTextPin(
@@ -160,15 +165,14 @@ public enum TextToImageRenderer {
         ctx.setFillColor(NSColor.black.withAlphaComponent(0.55).cgColor)
         ctx.fill(CGRect(x: 0, y: 0, width: logicalW, height: 24))
 
-        let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = nsCtx
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .semibold),
-            .foregroundColor: NSColor.white
-        ]
-        (label as NSString).draw(at: NSPoint(x: 10, y: 5), withAttributes: attrs)
-        NSGraphicsContext.restoreGraphicsState()
+        let labelFont = CoreTextRenderer.monospacedSystemFont(size: 12, weight: .semibold)
+        CoreTextRenderer.drawLine(
+            label,
+            atBottomLeft: CGPoint(x: 10, y: 5),
+            font: labelFont,
+            color: NSColor.white.cgColor,
+            in: ctx
+        )
 
         guard let cgImg = ctx.makeImage() else { return nil }
         return RenderedTextPin(cgImage: cgImg, logicalSize: NSSize(width: logicalW, height: logicalH), sourceText: label)

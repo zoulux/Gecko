@@ -182,20 +182,26 @@ public final class HotkeyManager: ObservableObject {
             )
             if err == noErr {
                 let manager = Unmanaged<HotkeyManager>.fromOpaque(userData).takeUnretainedValue()
-                if hotKeyID.id == manager.transientEscapeID {
-                    DispatchQueue.main.async {
+                let triggeredID = hotKeyID.id
+                if triggeredID == manager.transientEscapeID {
+                    DispatchQueue.main.async { [weak manager] in
+                        guard let manager = manager, manager.transientEscapeRef != nil else { return }
                         manager.onTransientEscape?()
                     }
                     return noErr
                 }
-                if let lsHandler = manager.transientLongShotHandlers[hotKeyID.id] {
-                    DispatchQueue.main.async {
-                        lsHandler()
+                if manager.transientLongShotHandlers[triggeredID] != nil {
+                    DispatchQueue.main.async { [weak manager] in
+                        guard let manager = manager,
+                              manager.transientLongShotRefs[triggeredID] != nil,
+                              let currentHandler = manager.transientLongShotHandlers[triggeredID] else { return }
+                        currentHandler()
                     }
                     return noErr
                 }
-                if let action = HotkeyAction(rawValue: hotKeyID.id) {
-                    DispatchQueue.main.async {
+                if let action = HotkeyAction(rawValue: triggeredID) {
+                    DispatchQueue.main.async { [weak manager] in
+                        guard let manager = manager, !manager.areHotkeysDisabled else { return }
                         GeckoLogger.shared.log("触发全局热键动作: \(action)", level: .debug, category: "Hotkey")
                         manager.onAction?(action)
                     }
