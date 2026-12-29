@@ -21,11 +21,10 @@
 
 ## Installation
 
-### 1. Homebrew (Recommended)
+### 1. Homebrew One-Liner (Recommended)
 
 ```bash
-brew tap zoulux/gecko https://github.com/zoulux/Gecko
-brew install --cask gecko
+brew install --cask zoulux/gecko/gecko
 ```
 
 Once installed, launch **Gecko** from Launchpad or `/Applications/Gecko.app` (the Cask automatically clears macOS quarantine attributes).

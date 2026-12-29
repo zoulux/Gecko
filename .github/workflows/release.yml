@@ -41,8 +41,7 @@ jobs:
           body: |
             ### Homebrew Installation (macOS 15+ Apple Silicon)
             ```bash
-            brew tap zoulux/gecko https://github.com/zoulux/Gecko
-            brew install --cask gecko
+            brew install --cask zoulux/gecko/gecko
             ```
 
   build-from-source:
@@ -70,6 +69,5 @@ jobs:
           body: |
             ### Homebrew Installation (macOS 15+ Apple Silicon)
             ```bash
-            brew tap zoulux/gecko https://github.com/zoulux/Gecko
-            brew install --cask gecko
+            brew install --cask zoulux/gecko/gecko
             ```

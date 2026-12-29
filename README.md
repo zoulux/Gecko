@@ -21,11 +21,10 @@
 
 ## 安装方式
 
-### 1. 使用 Homebrew 安装（推荐）
+### 1. 使用 Homebrew 一键安装（推荐）
 
 ```bash
-brew tap zoulux/gecko https://github.com/zoulux/Gecko
-brew install --cask gecko
+brew install --cask zoulux/gecko/gecko
 ```
 
 安装完成后直接从「启动台」或 `/Applications/Gecko.app` 打开即可（Cask 已自动清理 macOS 隔离属性，无需手动放行）。
