@@ -50,6 +50,8 @@ public final class SnipSessionController: SnipCanvasDelegate {
     private var dragOp: DragOperation = .none
     private var previousShiftDown: Bool = false
     private var historyReplayIndex: Int = -1
+    private var isToolbarHiddenBySpace: Bool = false
+    private var transientDetectUIElementsOverride: Bool? = nil
 
     private let prefs = AppPreferences.shared
 
@@ -224,7 +226,7 @@ public final class SnipSessionController: SnipCanvasDelegate {
     private func presentOverlays(with snapshots: [DisplaySnapshot], detector: WindowDetector, mode: SnipLaunchMode) {
         self.windowDetector = detector
         self.history.replaceAllWithoutUndo([])
-        self.toolbarVM.activeTool = nil
+        self.toolbarVM.clearActiveDrawingTool()
         self.toolbarVM.isRecordingBarVisible = false
         self.toolbarVM.isLongShotBarVisible = false
         self.toolbarVM.canUndo = false
@@ -232,6 +234,8 @@ public final class SnipSessionController: SnipCanvasDelegate {
         self.selectedAnnotationID = nil
         self.draftAnnotation = nil
         self.dragOp = .none
+        self.isToolbarHiddenBySpace = false
+        self.transientDetectUIElementsOverride = nil
         self.cursorGlobalPoint = NSEvent.mouseLocation
         self.historyReplayIndex = SnipHistoryStore.shared.records.count
 
@@ -387,7 +391,7 @@ public final class SnipSessionController: SnipCanvasDelegate {
     }
 
     private func updateToolbarVisibilityAndPosition() {
-        guard isSnipping, sessionPhase == .selected, let selRect = selectionGlobalRect, selRect.width >= 4, selRect.height >= 4 else {
+        guard isSnipping, sessionPhase == .selected, !isToolbarHiddenBySpace, let selRect = selectionGlobalRect, selRect.width >= 4, selRect.height >= 4 else {
             toolbarWindow?.orderOut(nil)
             return
         }
@@ -689,6 +693,7 @@ public final class SnipSessionController: SnipCanvasDelegate {
             }
 
             if sessionPhase == .selected, let sel = selectionGlobalRect {
+                isToolbarHiddenBySpace = false
                 SnipHistoryStore.shared.pushRegion(sel, maxRegions: prefs.config.maxHistoryRegions)
                 if launchMode == .autoCopyOnSelect {
                     performAction(.copyToClipboard, exitAfter: true)
@@ -830,6 +835,62 @@ public final class SnipSessionController: SnipCanvasDelegate {
             return
         }
 
+        // Custom In-App Annotation Tool Shortcuts (`首选项 -> 控制 -> 应用内快捷键 -> 标注工具`)
+        if let matchedTool = prefs.matchedAnnotationTool(for: event) {
+            if sessionPhase == .detecting, let det = detectedRegion {
+                selectionGlobalRect = det.rect
+                sessionPhase = .selected
+            }
+            if sessionPhase == .selected {
+                isToolbarHiddenBySpace = false
+                toolbarVM.activateOrToggleTool(matchedTool)
+                updateToolbarVisibilityAndPosition()
+                refreshAllCanvases()
+            }
+            return
+        }
+
+        // Snipaste `Tab`: switch paired sub-tool (Rect⇄Ellipse, Arrow⇄Line, Mosaic⇄Blur) when editing,
+        // or toggle Window Detection ⇄ UI Element Detection when in detecting phase!
+        if !hasCmdOrCtrl && keyCode == kVK_Tab {
+            if toolbarVM.activeTool != nil {
+                _ = toolbarVM.togglePairedSubTool()
+                return
+            } else if sessionPhase == .detecting {
+                let current = transientDetectUIElementsOverride ?? prefs.config.autoDetectUIElements
+                transientDetectUIElementsOverride = !current
+                if transientDetectUIElementsOverride == true && !PermissionsManager.hasAccessibilityPermission {
+                    _ = PermissionsManager.requestAccessibilityPermission(prompt: true)
+                }
+                updateDetectedRegion(at: cursorGlobalPoint)
+                refreshAllCanvases()
+                return
+            }
+        }
+
+        // Snipaste `Space`: show / hide annotation toolbar (`paint bar`) during selection!
+        if !hasCmdOrCtrl && keyCode == kVK_Space {
+            if sessionPhase == .selected {
+                isToolbarHiddenBySpace.toggle()
+                updateToolbarVisibilityAndPosition()
+                return
+            }
+        }
+
+        // Snipaste `1` / `2` or `[` / `]`: decrease / increase current tool's independent pen width!
+        if !hasCmdOrCtrl && toolbarVM.activeTool != nil {
+            if keyCode == kVK_ANSI_1 || keyCode == kVK_ANSI_LeftBracket {
+                toolbarVM.adjustSizeByScroll(delta: -1)
+                refreshAllCanvases()
+                return
+            }
+            if keyCode == kVK_ANSI_2 || keyCode == kVK_ANSI_RightBracket {
+                toolbarVM.adjustSizeByScroll(delta: 1)
+                refreshAllCanvases()
+                return
+            }
+        }
+
         // Cmd/Ctrl shortcuts
         if hasCmdOrCtrl {
             let hasShift = flags.contains(.shift)
@@ -844,6 +905,10 @@ public final class SnipSessionController: SnipCanvasDelegate {
                     }
                 }
                 performAction(.copyToClipboard, exitAfter: true)
+                return
+            case kVK_ANSI_T:
+                // Snipaste `Ctrl+T` / macOS `⌘T` -> Pin to screen!
+                _ = pinCurrentSelectionIfSnipping()
                 return
             case kVK_ANSI_S:
                 performAction(hasShift ? .quickSave : .saveAs, exitAfter: true)
@@ -905,6 +970,45 @@ public final class SnipSessionController: SnipCanvasDelegate {
             return
         }
 
+        // Snipaste `R` -> set snipping area to the same as last successful snip!
+        if !hasCmdOrCtrl && toolbarVM.activeTool == nil && keyCode == kVK_ANSI_R {
+            if let lastRect = SnipHistoryStore.shared.latestRegion {
+                selectionGlobalRect = lastRect
+                sessionPhase = .selected
+                isToolbarHiddenBySpace = false
+                updateToolbarVisibilityAndPosition()
+                refreshAllCanvases()
+            }
+            return
+        }
+
+        // Snipaste `` ` `` -> show/hide auxiliary lines while snipping
+        if !hasCmdOrCtrl && keyCode == kVK_ANSI_Grave {
+            prefs.config.disableAuxiliaryLines.toggle()
+            refreshAllCanvases()
+            return
+        }
+
+        // Snipaste `W / A / S / D` -> move cursor by 1 pixel in detecting mode!
+        if !hasCmdOrCtrl && sessionPhase == .detecting && !toolbarVM.isLongShotBarVisible {
+            switch keyCode {
+            case kVK_ANSI_W:
+                handleArrowKey(keyCode: kVK_UpArrow, flags: [], snapshot: snapshot)
+                return
+            case kVK_ANSI_S:
+                handleArrowKey(keyCode: kVK_DownArrow, flags: [], snapshot: snapshot)
+                return
+            case kVK_ANSI_A:
+                handleArrowKey(keyCode: kVK_LeftArrow, flags: [], snapshot: snapshot)
+                return
+            case kVK_ANSI_D:
+                handleArrowKey(keyCode: kVK_RightArrow, flags: [], snapshot: snapshot)
+                return
+            default:
+                break
+            }
+        }
+
         // Arrow keys: 1px precision move / resize (or 1px cursor nudge in detecting mode)
         if [kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow].contains(keyCode) {
             handleArrowKey(keyCode: keyCode, flags: flags, snapshot: snapshot)
@@ -935,7 +1039,7 @@ public final class SnipSessionController: SnipCanvasDelegate {
             at: globalPoint,
             on: targetScreen,
             detectWindows: prefs.config.autoDetectWindows,
-            detectUIElements: prefs.config.autoDetectUIElements
+            detectUIElements: transientDetectUIElementsOverride ?? prefs.config.autoDetectUIElements
         )
         self.hierarchyCache = chain
         let idx = max(0, min(chain.count - 1, hierarchyDepthIndex))
@@ -1296,7 +1400,7 @@ public final class SnipSessionController: SnipCanvasDelegate {
             return
         }
 
-        toolbarVM.activeTool = nil
+        toolbarVM.clearActiveDrawingTool()
         toolbarVM.isLongShotBarVisible = true
         OCRResultWindowController.shared.dismissIfAttachedToSnip()
         LongScreenshotController.shared.startSession(region: targetRect)

@@ -346,11 +346,15 @@ public struct HotkeyBinding: Codable, Equatable {
         case kVK_ANSI_8: return "8"
         case kVK_ANSI_9: return "9"
         case kVK_Space: return "Space"
+        case kVK_Tab: return "Tab"
         case kVK_ANSI_Comma: return ","
         case kVK_ANSI_Period: return "."
         case kVK_ANSI_Slash: return "/"
         case kVK_ANSI_Minus: return "-"
         case kVK_ANSI_Equal: return "="
+        case kVK_ANSI_LeftBracket: return "["
+        case kVK_ANSI_RightBracket: return "]"
+        case kVK_ANSI_Grave: return "`"
         default: return "Key\(code)"
         }
     }
@@ -466,6 +470,17 @@ public struct GeckoConfigPayload: Codable {
     public var toggleClickThroughHotkey: HotkeyBinding = .defaultToggleClickThrough
 
     public var inAppPrintHotkey: HotkeyBinding = .defaultPrintInApp
+    // Snipaste factory default: annotation tool switch shortcuts are unbound by default (customizable in Preferences -> Control -> In-App Shortcuts)
+    public var toolRectangleHotkey: HotkeyBinding = .unbound
+    public var toolEllipseHotkey: HotkeyBinding = .unbound
+    public var toolLineHotkey: HotkeyBinding = .unbound
+    public var toolArrowHotkey: HotkeyBinding = .unbound
+    public var toolPencilHotkey: HotkeyBinding = .unbound
+    public var toolMarkerHotkey: HotkeyBinding = .unbound
+    public var toolMosaicHotkey: HotkeyBinding = .unbound
+    public var toolTextHotkey: HotkeyBinding = .unbound
+    public var toolCounterHotkey: HotkeyBinding = .unbound
+    public var toolEraserHotkey: HotkeyBinding = .unbound
 
     public var mouseZoomPin: PinWheelBinding = PinWheelBinding(mod1: .none, mod2: .none, wheel: .mouseWheel, keyStep: .plusMinus)
     public var mouseOpacityPin: PinWheelBinding = PinWheelBinding(mod1: .command, mod2: .none, wheel: .mouseWheel, keyStep: .plusMinus)
@@ -675,6 +690,30 @@ public final class AppPreferences: ObservableObject {
             base = NSFont(name: rawName, size: sz) ?? NSFont.systemFont(ofSize: sz, weight: weight)
         }
         return base
+    }
+
+    public func hotkey(for tool: AnnotationToolType) -> HotkeyBinding {
+        switch tool {
+        case .rectangle: return config.toolRectangleHotkey
+        case .ellipse:   return config.toolEllipseHotkey
+        case .line:      return config.toolLineHotkey
+        case .arrow:     return config.toolArrowHotkey
+        case .pencil:    return config.toolPencilHotkey
+        case .marker:    return config.toolMarkerHotkey
+        case .mosaic:    return config.toolMosaicHotkey
+        case .text:      return config.toolTextHotkey
+        case .counter:   return config.toolCounterHotkey
+        case .eraser:    return config.toolEraserHotkey
+        }
+    }
+
+    public func matchedAnnotationTool(for event: NSEvent) -> AnnotationToolType? {
+        for tool in AnnotationToolType.allCases {
+            if hotkey(for: tool).matches(event: event) {
+                return tool
+            }
+        }
+        return nil
     }
 
     public var colorFormat: ColorDisplayFormat {
@@ -893,6 +932,16 @@ public final class AppPreferences: ObservableObject {
         config.switchPinGroupHotkey = d.switchPinGroupHotkey
         config.toggleClickThroughHotkey = d.toggleClickThroughHotkey
         config.inAppPrintHotkey = d.inAppPrintHotkey
+        config.toolRectangleHotkey = d.toolRectangleHotkey
+        config.toolEllipseHotkey = d.toolEllipseHotkey
+        config.toolLineHotkey = d.toolLineHotkey
+        config.toolArrowHotkey = d.toolArrowHotkey
+        config.toolPencilHotkey = d.toolPencilHotkey
+        config.toolMarkerHotkey = d.toolMarkerHotkey
+        config.toolMosaicHotkey = d.toolMosaicHotkey
+        config.toolTextHotkey = d.toolTextHotkey
+        config.toolCounterHotkey = d.toolCounterHotkey
+        config.toolEraserHotkey = d.toolEraserHotkey
         config.mouseZoomPin = d.mouseZoomPin
         config.mouseOpacityPin = d.mouseOpacityPin
         config.mouseClosePin = d.mouseClosePin

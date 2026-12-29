@@ -957,20 +957,88 @@ struct PreferencesRootView: View {
                 }
                 .padding(.top, 6)
             } else if controlSubTab == 1 {
-                VStack(alignment: .leading, spacing: 16) {
-                    HotkeyRecorderRow(
-                        label: tr("打印:", "Print:"),
-                        binding: $prefs.config.inAppPrintHotkey,
-                        isRegistered: prefs.config.inAppPrintHotkey.isEnabled,
-                        onChanged: { prefs.persistToDisk() }
-                    )
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 12) {
+                            HotkeyRecorderRow(
+                                label: tr("打印:", "Print:"),
+                                binding: $prefs.config.inAppPrintHotkey,
+                                isRegistered: prefs.config.inAppPrintHotkey.isEnabled,
+                                onChanged: { prefs.persistToDisk() }
+                            )
+                            Button(tr("内部快捷键", "Internal shortcuts")) {
+                                showInternalShortcutsSheet = true
+                            }
+                        }
 
-                    Button(tr("内部快捷键", "Internal shortcuts")) {
-                        showInternalShortcutsSheet = true
+                        GroupBox(tr("切换到标注工具（默认留空对齐原版 Snipaste，可按需绑定单键或组合键）", "Switch to Annotation Tool (Unbound by default like Snipaste; bind single keys or modifiers)")) {
+                            VStack(alignment: .leading, spacing: 7) {
+                                HotkeyRecorderRow(
+                                    label: tr("矩形:", "Rectangle:"),
+                                    binding: $prefs.config.toolRectangleHotkey,
+                                    isRegistered: prefs.config.toolRectangleHotkey.isEnabled,
+                                    onChanged: { prefs.persistToDisk() }
+                                )
+                                HotkeyRecorderRow(
+                                    label: tr("椭圆:", "Ellipse:"),
+                                    binding: $prefs.config.toolEllipseHotkey,
+                                    isRegistered: prefs.config.toolEllipseHotkey.isEnabled,
+                                    onChanged: { prefs.persistToDisk() }
+                                )
+                                HotkeyRecorderRow(
+                                    label: tr("折线:", "Line:"),
+                                    binding: $prefs.config.toolLineHotkey,
+                                    isRegistered: prefs.config.toolLineHotkey.isEnabled,
+                                    onChanged: { prefs.persistToDisk() }
+                                )
+                                HotkeyRecorderRow(
+                                    label: tr("箭头:", "Arrow:"),
+                                    binding: $prefs.config.toolArrowHotkey,
+                                    isRegistered: prefs.config.toolArrowHotkey.isEnabled,
+                                    onChanged: { prefs.persistToDisk() }
+                                )
+                                HotkeyRecorderRow(
+                                    label: tr("画笔:", "Pencil:"),
+                                    binding: $prefs.config.toolPencilHotkey,
+                                    isRegistered: prefs.config.toolPencilHotkey.isEnabled,
+                                    onChanged: { prefs.persistToDisk() }
+                                )
+                                HotkeyRecorderRow(
+                                    label: tr("记号笔:", "Marker pen:"),
+                                    binding: $prefs.config.toolMarkerHotkey,
+                                    isRegistered: prefs.config.toolMarkerHotkey.isEnabled,
+                                    onChanged: { prefs.persistToDisk() }
+                                )
+                                HotkeyRecorderRow(
+                                    label: tr("马赛克/模糊:", "Mosaic / Blur:"),
+                                    binding: $prefs.config.toolMosaicHotkey,
+                                    isRegistered: prefs.config.toolMosaicHotkey.isEnabled,
+                                    onChanged: { prefs.persistToDisk() }
+                                )
+                                HotkeyRecorderRow(
+                                    label: tr("文本:", "Text:"),
+                                    binding: $prefs.config.toolTextHotkey,
+                                    isRegistered: prefs.config.toolTextHotkey.isEnabled,
+                                    onChanged: { prefs.persistToDisk() }
+                                )
+                                HotkeyRecorderRow(
+                                    label: tr("序号:", "Counter:"),
+                                    binding: $prefs.config.toolCounterHotkey,
+                                    isRegistered: prefs.config.toolCounterHotkey.isEnabled,
+                                    onChanged: { prefs.persistToDisk() }
+                                )
+                                HotkeyRecorderRow(
+                                    label: tr("橡皮擦:", "Eraser:"),
+                                    binding: $prefs.config.toolEraserHotkey,
+                                    isRegistered: prefs.config.toolEraserHotkey.isEnabled,
+                                    onChanged: { prefs.persistToDisk() }
+                                )
+                            }
+                            .padding(6)
+                        }
                     }
-                    .padding(.leading, 30)
+                    .padding(.trailing, 6)
                 }
-                .padding(.top, 14)
             } else {
                 GroupBox(tr("贴图操作", "Pin Mouse Operations")) {
                     VStack(alignment: .leading, spacing: 8) {
@@ -1611,18 +1679,17 @@ struct InternalShortcutsReferenceView: View {
 
     private var items: [(String, String)] {
         [
-            (tr("Shift (截屏态)", "Shift (Snipping)"), tr("切换放大镜 RGB / HEX 颜色格式；拖拽时锁定正方形/正圆/45°", "Toggle magnifier RGB / HEX format; constrain square/circle/45° while dragging")),
-            (tr("C (截屏态)", "C (Snipping)"), tr("复制放大镜中心像素色值并退出截屏", "Copy pixel color under cursor and exit snip")),
-            (tr("L (截屏态)", "L (Snipping)"), tr("展开/收起滚动长截图子工具栏与右侧实时预览 (支持 A 自动滚屏、J/K 首尾裁剪、纵/横向拼接)", "Toggle Long / Scrolling Screenshot bar & live side preview (A auto-scroll, J/K trim, Vert/Horiz)")),
-            (tr("G (截屏态)", "G (Snipping)"), tr("展开/收起实时视频与 GIF 录制子工具栏 (录制中仍可用矩形/箭头/文字实时画图)", "Toggle live MP4 / GIF recording bar (supports live drawing into video)")),
-            (tr(", / . (截屏态)", ", / . (Snipping)"), tr("向前 / 向后回溯历史截屏与标注记录", "Replay previous / next snip & annotation history")),
-            (tr("方向键 ↑↓←→", "Arrow Keys ↑↓←→"), tr("探测态 1px 微移鼠标指针；选区态 1px 平移选区", "Nudge cursor 1px in detection mode; move selection 1px")),
-            (tr("⇧ + ↑↓←→ / ⌘ + ↑↓←→", "⇧ + ↑↓←→ / ⌘ + ↑↓←→"), tr("选区对应边缘向内收缩 1px / 向外扩展 1px", "Shrink selection edge inward 1px / expand outward 1px")),
-            ("⌘O / Ctrl+O", tr("对当前截屏选区或当前贴图执行 OCR 文字识别", "Extract text (OCR) from current snip selection or pinned image")),
-            (tr("F3 (截屏态)", "F3 (Snipping)"), tr("将当前选区及标注原地钉在屏幕上成为贴图", "Pin current selection and annotations directly to screen")),
+            (tr("Tab (标注态 / 探测态)", "Tab (Editing / Detecting)"), tr("编辑态快速切换 矩形⇄椭圆、箭头⇄直线、马赛克⇄模糊；探测态切换 窗口检测⇄子元素检测", "Switch Rect⇄Ellipse, Arrow⇄Line, Mosaic⇄Blur while editing; toggle Window⇄Element detection")),
+            (tr("滚轮 或 1/2 或 [/]", "Wheel or 1/2 or [/]"), tr("标注编辑模式下减小 / 增大当前工具的独立笔触粗细或字号", "Decrease / increase active annotation tool's independent stroke width or font size")),
+            (tr("Space 空格 (截屏 / 贴图)", "Space (Snip / Pin)"), tr("显示 / 隐藏标注工具条", "Show / hide the annotation paint toolbar")),
+            (tr("⌘T / F3 (截屏态)", "⌘T / F3 (Snipping)"), tr("将当前选区及标注原地贴到屏幕上成为悬浮贴图", "Pin current selection and annotations directly to screen")),
+            (tr("Shift / C (截屏态)", "Shift / C (Snipping)"), tr("放大镜切换 RGB/HEX 格式；按 C 复制光标色值；拖拽时按住 Shift 锁定正方形/正圆/45°", "Toggle RGB/HEX; C copies pixel color; hold Shift to constrain square/circle/45°")),
+            (tr("R / , / . (截屏态)", "R / , / . (Snipping)"), tr("R 恢复上一次成功截屏区域；, / . 向前 / 向后回溯历史截屏与标注记录", "R reuses last snipping region; , / . replay previous / next snip history")),
+            (tr("WASD / ↑↓←→", "WASD / ↑↓←→"), tr("探测态 1px 微移鼠标指针；选区态方向键 1px 平移（配 ⇧ 收缩 / ⌘ 扩大 1px）", "1px cursor nudge in detection mode; arrow keys move/shrink(⇧)/expand(⌘) selection 1px")),
+            (tr("L / G / ⌘O (截屏态)", "L / G / ⌘O (Snipping)"), tr("L 展开滚动长截图栏（A 自动滚屏、J/K 裁剪）；G 展开边录边画录屏栏；⌘O 文字识别与翻译", "L: Scrolling Long Screenshot; G: Live Video/GIF Recording; ⌘O: OCR & Translation")),
             ("⌘S / ⇧⌘S", tr("手动另存为文件 / 免弹窗直接快捷保存", "Save as file / Quick save without dialog")),
-            (tr("1 / 2 / 3 / 4 (贴图态)", "1 / 2 / 3 / 4 (On Pin)"), tr("逆时针旋转 90° / 顺时针旋转 90° / 水平翻转 / 垂直翻转", "Rotate 90° CCW / 90° CW / Flip horizontally / Flip vertically")),
-            (tr("Space 空格 (贴图态)", "Space (On Pin)"), tr("在悬浮贴图下方展开/收起二次标注工具栏", "Show / hide annotation toolbar on floating pin")),
+            (tr("1 / 2 / 3 / 4 / 5 / 6 (贴图)", "1 / 2 / 3 / 4 / 5 / 6 (Pin)"), tr("1 顺时针 90° / 2 逆时针 90° / 3 水平翻转 / 4 垂直翻转 / 5 灰度显示 / 6 反色显示", "1 CW 90° / 2 CCW 90° / 3 Flip H / 4 Flip V / 5 Grayscale / 6 Invert color")),
+            (tr("⌥ + 左键拖拽 (贴图态)", "⌥ + Left-Drag (On Pin)"), tr("将贴图作为 PNG 文件直接拖拽到 Finder、聊天窗口或浏览器", "Drag pin out as a PNG file directly into Finder, chat apps, or browser")),
             (tr("Esc / ⇧Esc (贴图态)", "Esc / ⇧Esc (On Pin)"), tr("关闭当前贴图（可恢复）/ 彻底销毁当前贴图", "Close current pin (recoverable) / Destroy permanently"))
         ]
     }

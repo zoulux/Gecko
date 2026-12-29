@@ -1021,21 +1021,58 @@ final class PinContentView: NSView, NSDraggingSource {
         let hasCmdOrCtrl = flags.contains(.command) || flags.contains(.control)
         let keyCode = Int(event.keyCode)
 
+        // Custom In-App Annotation Tool Shortcuts (`首选项 -> 控制 -> 应用内快捷键`)
+        if let matchedTool = prefs.matchedAnnotationTool(for: event) {
+            if !panel.isAnnotatingOnPin {
+                panel.setPinAnnotationToolbarVisible(true)
+            }
+            toolbarVM.activateOrToggleTool(matchedTool)
+            return
+        }
+
+        // When annotating on a Pin with an active drawing tool, support Snipaste's `Tab` and `1/2` / `[/]` pen width shortcuts!
+        if panel.isAnnotatingOnPin, toolbarVM.activeTool != nil, !hasCmdOrCtrl {
+            if keyCode == kVK_Tab {
+                _ = toolbarVM.togglePairedSubTool()
+                return
+            }
+            if keyCode == kVK_ANSI_1 || keyCode == kVK_ANSI_LeftBracket {
+                toolbarVM.adjustSizeByScroll(delta: -1)
+                return
+            }
+            if keyCode == kVK_ANSI_2 || keyCode == kVK_ANSI_RightBracket {
+                toolbarVM.adjustSizeByScroll(delta: 1)
+                return
+            }
+        }
+
         switch keyCode {
         case kVK_Escape:
+            if panel.isAnnotatingOnPin && toolbarVM.activeTool != nil {
+                toolbarVM.clearActiveDrawingTool()
+                return
+            }
             panel.onRequestClose?(panel, flags.contains(.shift))
             return
         case kVK_Space:
             panel.togglePinAnnotationToolbar()
             return
         case kVK_ANSI_1:
-            if !hasCmdOrCtrl { panel.rotate90(clockwise: false); return }
-        case kVK_ANSI_2:
+            // Snipaste Paste-only `1`: Rotate clockwise by 90 degrees!
             if !hasCmdOrCtrl { panel.rotate90(clockwise: true); return }
+        case kVK_ANSI_2:
+            // Snipaste Paste-only `2`: Rotate counter-clockwise by 90 degrees!
+            if !hasCmdOrCtrl { panel.rotate90(clockwise: false); return }
         case kVK_ANSI_3:
             if !hasCmdOrCtrl { panel.toggleFlip(horizontal: true); return }
         case kVK_ANSI_4:
             if !hasCmdOrCtrl { panel.toggleFlip(horizontal: false); return }
+        case kVK_ANSI_5:
+            // Snipaste Paste-only `5`: Toggle grayscale conversion!
+            if !hasCmdOrCtrl { panel.isGrayscale.toggle(); needsDisplay = true; return }
+        case kVK_ANSI_6:
+            // Snipaste Paste-only `6`: Toggle color inversion!
+            if !hasCmdOrCtrl { panel.isColorInverted.toggle(); needsDisplay = true; return }
         case kVK_ANSI_Equal, kVK_ANSI_KeypadPlus:
             if flags.contains(.command) && prefs.config.mouseOpacityPin.keyStep == .plusMinus {
                 panel.adjustOpacity(delta: 0.1)
@@ -1139,17 +1176,17 @@ final class PinContentView: NSView, NSDraggingSource {
         menu.addItem(zoomRoot)
 
         let procMenu = NSMenu()
-        procMenu.addItem(makeItem(tr("逆时针旋转 90° (1)", "Rotate 90° CCW (1)"), action: #selector(ctxRotateCCW)))
-        procMenu.addItem(makeItem(tr("顺时针旋转 90° (2)", "Rotate 90° CW (2)"), action: #selector(ctxRotateCW)))
+        procMenu.addItem(makeItem(tr("顺时针旋转 90° (1)", "Rotate 90° CW (1)"), action: #selector(ctxRotateCW)))
+        procMenu.addItem(makeItem(tr("逆时针旋转 90° (2)", "Rotate 90° CCW (2)"), action: #selector(ctxRotateCCW)))
         procMenu.addItem(makeItem(tr("水平翻转 (3)", "Flip horizontally (3)"), action: #selector(ctxFlipH)))
         procMenu.addItem(makeItem(tr("垂直翻转 (4)", "Flip vertically (4)"), action: #selector(ctxFlipV)))
         procMenu.addItem(.separator())
 
-        let grayItem = makeItem(tr("灰度图", "Grayscale"), action: #selector(ctxToggleGrayscale))
+        let grayItem = makeItem(tr("灰度图 (5)", "Grayscale (5)"), action: #selector(ctxToggleGrayscale))
         grayItem.state = panel.isGrayscale ? .on : .off
         procMenu.addItem(grayItem)
 
-        let invItem = makeItem(tr("反色", "Invert color"), action: #selector(ctxToggleInvert))
+        let invItem = makeItem(tr("反色 (6)", "Invert color (6)"), action: #selector(ctxToggleInvert))
         invItem.state = panel.isColorInverted ? .on : .off
         procMenu.addItem(invItem)
 

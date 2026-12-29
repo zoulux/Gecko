@@ -734,6 +734,31 @@ func runAllTests() async throws {
             "YAML decodes feature module switches & Section 9 translation settings losslessly"
         )
 
+        // Verify per-tool independent stroke widths (2px / 4px / 8px) & Snipaste `Tab` paired sub-tool toggling + YAML custom tool hotkeys
+        let styleVM = SnipToolbarViewModel()
+        styleVM.selectSubTool(.rectangle)
+        styleVM.style.lineWidth = 2.0
+        styleVM.selectSubTool(.arrow)
+        styleVM.style.lineWidth = 4.0
+        styleVM.selectSubTool(.mosaic)
+        styleVM.style.lineWidth = 8.0
+
+        styleVM.selectSubTool(.rectangle)
+        expect(styleVM.style.lineWidth == 2.0, "Rectangle retains independent 2px stroke width (got \(styleVM.style.lineWidth))")
+        expect(styleVM.togglePairedSubTool() && styleVM.activeTool == .ellipse, "Tab toggles Rectangle -> Ellipse")
+        styleVM.selectSubTool(.arrow)
+        expect(styleVM.style.lineWidth == 4.0, "Arrow retains independent 4px stroke width (got \(styleVM.style.lineWidth))")
+        expect(styleVM.togglePairedSubTool() && styleVM.activeTool == .line, "Tab toggles Arrow -> Line")
+        styleVM.selectSubTool(.mosaic)
+        expect(styleVM.style.lineWidth == 8.0 && styleVM.style.mosaicEffect == .pixelate, "Mosaic retains independent 8px stroke width")
+        expect(styleVM.togglePairedSubTool() && styleVM.style.mosaicEffect == .gaussianBlur, "Tab toggles Mosaic -> Gaussian Blur")
+
+        var hkPayload = GeckoConfigPayload()
+        expect(!hkPayload.toolRectangleHotkey.isEnabled && !hkPayload.toolMarkerHotkey.isEnabled, "Snipaste factory default leaves tool hotkeys unbound")
+        hkPayload.toolRectangleHotkey = HotkeyBinding.fromYAMLString("R") ?? .unbound
+        let hkDecoded = GeckoYAMLCodec.decode(GeckoYAMLCodec.encode(hkPayload))
+        expect(hkDecoded?.toolRectangleHotkey.displayString == "R", "Custom single-key tool shortcut round-trips through YAML")
+
         // Verify toolbar dynamically hides LongShot, Video Recording, and OCR buttons when disabled in Preferences
         let savedLS = AppPreferences.shared.config.enableLongScreenshot
         let savedVR = AppPreferences.shared.config.enableVideoRecording

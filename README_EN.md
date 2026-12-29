@@ -13,7 +13,7 @@
     <img src="https://img.shields.io/badge/Platform-macOS%2015%2B%20(Apple%20Silicon)-blue" alt="Platform" />
     <img src="https://img.shields.io/badge/Language-Swift%206-orange" alt="Swift" />
     <img src="https://img.shields.io/badge/Homebrew-Cask-FBB040" alt="Homebrew" />
-    <img src="https://img.shields.io/badge/License-MIT-green" alt="License" />
+    <img src="https://img.shields.io/badge/License-MITNC--1.0-green" alt="License" />
   </p>
 </div>
 
@@ -71,7 +71,7 @@ make run
 
 ### 2. Vector Annotation Suite & Path-Based Partial Eraser
 - **Complete Annotation Tools**: Rectangle / Ellipse (stroke & fill), Polyline / Tapered Arrow, Smooth Pencil, Highlighter Marker, `CoreImage` Pixelate Mosaic & Gaussian Blur (brush or rectangle), Inline Text, and Auto-Incrementing Counter Badges.
-- **Path-Based Partial Eraser**: Powered by `CGContext.beginTransparencyLayer` + `.clear` blend mode—erases **only the exact pixels along your eraser stroke** rather than deleting whole shapes. Full `⌘Z` / `⇧⌘Z` undo/redo, scroll-wheel stroke sizing, and post-draw shape dragging.
+- **Path-Based Partial Eraser & Per-Tool Independent Stroke Widths**: Every tool (Rectangle, Ellipse, Arrow, Line, Pencil, Marker, Mosaic, Eraser, etc.) **remembers its own independent `2px / 4px / 8px` stroke width and style settings**; the Eraser uses `CGContext.beginTransparencyLayer` + `.clear` blend mode to erase **only the exact pixels along your stroke**. Supports `Tab` paired sub-tool switching, `1/2` or `[/]` or scroll-wheel sizing, `⌘Z` / `⇧⌘Z` undo/redo, and post-draw shape dragging.
 
 ### 3. `F3` Always-on-Top Floating Pins
 - **Pin Anything**: Press `F3` during snipping to lift the selection directly onto the screen without flicker, or press `F3` anytime to pin images, plain text, or color codes from the clipboard as crisp floating cards.
@@ -119,19 +119,24 @@ make run
 
 | Shortcut / Gesture | Scope | Description |
 | :--- | :--- | :--- |
+| `Tab` | Editing & Detecting | Toggle `Rectangle ⇄ Ellipse`, `Arrow ⇄ Line`, `Mosaic ⇄ Blur`; toggle `Window ⇄ UI Element` detection |
+| `Wheel` or `1 / 2` or `[ / ]` | Annotation Editing | Decrease / Increase active tool's independent stroke width or font size |
+| `Space` | Snip & Pin | Show / Hide the annotation paint toolbar |
 | `Shift` / `C` | Snipping | Toggle magnifier `RGB` / `HEX` format / Copy pixel color & exit |
-| `,` / `.` | Snipping | Replay previous / next snip region & annotation history |
-| `↑ ↓ ← →` | Snipping | Nudge cursor `1px` (detecting) or move selection `1px` (`⇧` shrink / `⌘` expand edge) |
+| `R` / `,` / `.` | Snipping | `R` reuses last snipping region; `,` / `.` replay previous / next snip history |
+| `WASD` / `↑ ↓ ← →` | Snipping | Nudge cursor `1px` (detecting) or move selection `1px` (`⇧` shrink / `⌘` expand edge) |
+| `⌘T` / `F3` | Snipping | Pin current selection and annotations directly to screen |
 | `L` | Snipping | Toggle Scrolling Long Screenshot bar (`A` auto-scroll, `J` / `K` trim) |
 | `G` | Snipping | Toggle Live Video / GIF Recording bar (supports live drawing while recording) |
 | `⌘O` | Snip & Pin | Extract text via OCR (with built-in one-click Translation) |
 | `⌘S` / `⇧⌘S` | Snip & Pin | Save Image As... / Quick Save without dialog |
 | `Wheel` / `⌘ + Wheel` | On Pin | Smooth zoom around cursor / Adjust pin opacity |
-| `1` / `2` / `3` / `4` | On Pin | Rotate 90° CCW / Rotate 90° CW / Flip Horizontal / Flip Vertical |
-| `Space` | On Pin | Show / Hide secondary annotation toolbar on floating pin |
+| `1` / `2` / `3` / `4` / `5` / `6` | On Pin | `1` Rotate 90° CW / `2` 90° CCW / `3` Flip H / `4` Flip V / `5` Grayscale / `6` Invert |
 | `⇧ + Double-Click` / `Right-Drag` | On Pin | Toggle quick thumbnail / Crop sub-region thumbnail |
 | `⌥ + Left-Drag` | On Pin | Drag pin out as a PNG file directly into Finder, Slack, WeChat, or Browser |
 | `Esc` / `⇧Esc` | On Pin | Close pin (recoverable from tray) / Destroy permanently |
+
+> Matching original Snipaste, annotation tools do not hijack single keys by default—custom shortcuts for every tool can be freely assigned in **Preferences → Control → In-App Shortcuts**.
 
 ---
 
@@ -155,4 +160,4 @@ translationDefaultDirection: "auto" # Auto-detects source & translates into acti
 
 ## License
 
-Released under the [MIT License](LICENSE).
+Released under the [MITNC-1.0 (MIT + NO CLAUDE License 1.0)](LICENSE).

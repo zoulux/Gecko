@@ -19,7 +19,25 @@ public final class SnipToolbarViewModel: ObservableObject {
     @Published public var activeTool: AnnotationToolType? = nil
     @Published public var lastShapeSubTool: AnnotationToolType = .rectangle
     @Published public var lastLineSubTool: AnnotationToolType = .arrow
-    @Published public var style: AnnotationStyle = AnnotationStyle()
+    private var isSwitchingToolInternal: Bool = false
+    private var perToolStyles: [AnnotationToolType: AnnotationStyle] = {
+        var map: [AnnotationToolType: AnnotationStyle] = [:]
+        for tool in AnnotationToolType.allCases {
+            map[tool] = SnipToolbarViewModel.defaultStyle(for: tool)
+        }
+        return map
+    }()
+
+    /// Active tool's style; mutating `style` (e.g. choosing `2px / 4px / 8px`, scrolling wheel, or changing color)
+    /// updates ONLY the currently active tool's stored style so every tool maintains independent stroke width & settings!
+    @Published public var style: AnnotationStyle = SnipToolbarViewModel.defaultStyle(for: .rectangle) {
+        didSet {
+            if !isSwitchingToolInternal, let current = activeTool {
+                perToolStyles[current] = style
+            }
+        }
+    }
+
     @Published public var canUndo: Bool = false
     @Published public var canRedo: Bool = false
     /// When `true`, displays the embedded Video Recording toolbar directly underneath the primary screenshot toolbar
@@ -44,6 +62,48 @@ public final class SnipToolbarViewModel: ObservableObject {
 
     public init() {}
 
+    /// Snipaste-aligned independent factory defaults per tool (`2px` / `4px` / `8px` presets).
+    public static func defaultStyle(for tool: AnnotationToolType) -> AnnotationStyle {
+        switch tool {
+        case .rectangle:
+            return AnnotationStyle(colorHex: "#EF4444", lineWidth: 2.0, isFilled: false)
+        case .ellipse:
+            return AnnotationStyle(colorHex: "#EF4444", lineWidth: 2.0, isFilled: false)
+        case .counter:
+            return AnnotationStyle(colorHex: "#EF4444", lineWidth: 4.0)
+        case .arrow:
+            return AnnotationStyle(colorHex: "#EF4444", lineWidth: 4.0)
+        case .line:
+            return AnnotationStyle(colorHex: "#EF4444", lineWidth: 2.0)
+        case .pencil:
+            return AnnotationStyle(colorHex: "#EF4444", lineWidth: 2.0)
+        case .marker:
+            return AnnotationStyle(colorHex: "#EAB308", lineWidth: 8.0)
+        case .mosaic:
+            return AnnotationStyle(colorHex: "#EF4444", lineWidth: 8.0, mosaicEffect: .pixelate, mosaicAreaMode: .brush, mosaicIntensity: 16.0)
+        case .text:
+            return AnnotationStyle(colorHex: "#EF4444", lineWidth: 2.0, fontSize: 18.0)
+        case .eraser:
+            return AnnotationStyle(colorHex: "#FFFFFF", lineWidth: 8.0)
+        }
+    }
+
+    public func storedStyle(for tool: AnnotationToolType) -> AnnotationStyle {
+        perToolStyles[tool] ?? Self.defaultStyle(for: tool)
+    }
+
+    private func switchActiveTool(to nextTool: AnnotationToolType?) {
+        if let prev = activeTool {
+            perToolStyles[prev] = style
+        }
+        isSwitchingToolInternal = true
+        activeTool = nextTool
+        if let t = nextTool {
+            style = perToolStyles[t] ?? Self.defaultStyle(for: t)
+        }
+        isSwitchingToolInternal = false
+    }
+
     public func isSlotActive(_ slot: SnipToolbarSlot) -> Bool {
         guard let current = activeTool else { return false }
         switch slot {
@@ -59,17 +119,19 @@ public final class SnipToolbarViewModel: ObservableObject {
 
     public func selectSlot(_ slot: SnipToolbarSlot) {
         if isSlotActive(slot) {
-            activeTool = nil
+            switchActiveTool(to: nil)
         } else {
+            let target: AnnotationToolType
             switch slot {
-            case .shapes:    activeTool = lastShapeSubTool
-            case .lineArrow: activeTool = lastLineSubTool
-            case .pencil:    activeTool = .pencil
-            case .marker:    activeTool = .marker
-            case .mosaic:    activeTool = .mosaic
-            case .text:      activeTool = .text
-            case .eraser:    activeTool = .eraser
+            case .shapes:    target = lastShapeSubTool
+            case .lineArrow: target = lastLineSubTool
+            case .pencil:    target = .pencil
+            case .marker:    target = .marker
+            case .mosaic:    target = .mosaic
+            case .text:      target = .text
+            case .eraser:    target = .eraser
             }
+            switchActiveTool(to: target)
         }
         onToolSelected?(activeTool)
     }
@@ -80,12 +142,51 @@ public final class SnipToolbarViewModel: ObservableObject {
         } else if subTool == .arrow || subTool == .line {
             lastLineSubTool = subTool
         }
-        activeTool = subTool
+        switchActiveTool(to: subTool)
         onToolSelected?(activeTool)
     }
 
+    /// Directly selects (or toggles off if already active) a specific tool—used for custom In-App Tool Shortcuts.
+    public func activateOrToggleTool(_ tool: AnnotationToolType) {
+        if activeTool == tool {
+            switchActiveTool(to: nil)
+            onToolSelected?(nil)
+        } else {
+            selectSubTool(tool)
+        }
+    }
+
+    /// Snipaste `Tab` key behavior when a paired tool is active:
+    /// - Rectangle ⇄ Ellipse
+    /// - Arrow ⇄ Line
+    /// - Mosaic ⇄ Gaussian Blur
+    @discardableResult
+    public func togglePairedSubTool() -> Bool {
+        guard let current = activeTool else { return false }
+        switch current {
+        case .rectangle:
+            selectSubTool(.ellipse)
+            return true
+        case .ellipse, .counter:
+            selectSubTool(.rectangle)
+            return true
+        case .arrow:
+            selectSubTool(.line)
+            return true
+        case .line:
+            selectSubTool(.arrow)
+            return true
+        case .mosaic:
+            style.mosaicEffect = (style.mosaicEffect == .pixelate) ? .gaussianBlur : .pixelate
+            onStyleChanged?(style)
+            return true
+        default:
+            return false
+        }
+    }
+
     public func clearActiveDrawingTool() {
-        activeTool = nil
+        switchActiveTool(to: nil)
         onToolSelected?(nil)
     }
 
@@ -209,28 +310,87 @@ struct SnipasteGlyphIcon: View {
                 ctx.stroke(head, with: fg, style: stroke)
 
             case .pencil:
-                var p = Path()
-                p.move(to: CGPoint(x: 3.0, y: 13.2))
-                p.addLine(to: CGPoint(x: 3.8, y: 10.0))
-                p.addLine(to: CGPoint(x: 11.2, y: 2.6))
-                p.addLine(to: CGPoint(x: 13.6, y: 5.0))
-                p.addLine(to: CGPoint(x: 6.2, y: 12.4))
-                p.closeSubpath()
-                ctx.stroke(p, with: fg, style: stroke)
+                // Snipaste 1:1 45° Pencil: sharp cone nib at bottom-left, hollow shaft with collar, solid rounded eraser cap at top-right
+                let invSqrt2: CGFloat = 0.70710678
+                func pt(_ u: CGFloat, _ v: CGFloat) -> CGPoint {
+                    CGPoint(
+                        x: 2.1 + (u + v) * invSqrt2,
+                        y: 13.9 + (-u + v) * invSqrt2
+                    )
+                }
+                var shaft = Path()
+                shaft.move(to: pt(0.0, 0.0))
+                shaft.addLine(to: pt(3.5, -1.68))
+                shaft.addLine(to: pt(10.4, -1.68))
+                shaft.addLine(to: pt(10.4, 1.68))
+                shaft.addLine(to: pt(3.5, 1.68))
+                shaft.closeSubpath()
+                ctx.stroke(shaft, with: fg, style: StrokeStyle(lineWidth: 1.35, lineCap: .round, lineJoin: .round))
+
+                // Collar line separating wood cone from pencil barrel
+                var collar = Path()
+                collar.move(to: pt(3.45, -1.55))
+                collar.addLine(to: pt(3.45, 1.55))
+                ctx.stroke(collar, with: fg, style: StrokeStyle(lineWidth: 1.15, lineCap: .butt))
+
+                // Solid graphite point tip
+                var lead = Path()
+                lead.move(to: pt(0.0, 0.0))
+                lead.addLine(to: pt(1.5, -0.72))
+                lead.addLine(to: pt(1.5, 0.72))
+                lead.closeSubpath()
+                ctx.fill(lead, with: fg)
+
+                // Solid rounded eraser cap at top-right (separated by a clean gap)
+                var cap = Path()
+                cap.move(to: pt(12.1, -1.78))
+                cap.addLine(to: pt(13.9, -1.78))
+                cap.addQuadCurve(to: pt(14.7, -0.95), control: pt(14.7, -1.78))
+                cap.addLine(to: pt(14.7, 0.95))
+                cap.addQuadCurve(to: pt(13.9, 1.78), control: pt(14.7, 1.78))
+                cap.addLine(to: pt(12.1, 1.78))
+                cap.closeSubpath()
+                ctx.fill(cap, with: fg)
 
             case .marker:
-                var bodyPath = Path()
-                bodyPath.move(to: CGPoint(x: 5.2, y: 9.0))
-                bodyPath.addLine(to: CGPoint(x: 10.6, y: 3.2))
-                bodyPath.addLine(to: CGPoint(x: 13.6, y: 6.2))
-                bodyPath.addLine(to: CGPoint(x: 7.8, y: 11.6))
-                bodyPath.closeSubpath()
-                ctx.stroke(bodyPath, with: fg, style: stroke)
-                var tip = Path()
-                tip.move(to: CGPoint(x: 5.2, y: 9.5))
-                tip.addLine(to: CGPoint(x: 3.0, y: 12.8))
-                tip.addLine(to: CGPoint(x: 6.8, y: 11.6))
-                ctx.fill(tip, with: fg)
+                // Snipaste 1:1 45° Highlighter / Marker Pen: solid angled chisel felt nib + tapered nozzle + flared double-banded barrel
+                let invSqrt2: CGFloat = 0.70710678
+                func mpt(_ u: CGFloat, _ v: CGFloat) -> CGPoint {
+                    CGPoint(
+                        x: 2.1 + (u + v) * invSqrt2,
+                        y: 13.9 + (-u + v) * invSqrt2
+                    )
+                }
+                // 1. Solid beveled chisel felt tip at bottom-left
+                var nib = Path()
+                nib.move(to: mpt(0.15, -0.82))
+                nib.addLine(to: mpt(1.35, 1.15))
+                nib.addLine(to: mpt(3.15, 1.15))
+                nib.addLine(to: mpt(3.15, -1.15))
+                nib.closeSubpath()
+                ctx.fill(nib, with: fg)
+
+                // 2. Tapered nozzle flaring out into wide highlighter barrel with subtle open rim at top-right
+                var barrel = Path()
+                barrel.move(to: mpt(13.8, -3.15))
+                barrel.addLine(to: mpt(12.5, -2.75))
+                barrel.addLine(to: mpt(8.2, -2.75))
+                barrel.addLine(to: mpt(4.5, -1.48))
+                barrel.addLine(to: mpt(3.15, -1.42))
+                barrel.addLine(to: mpt(3.15, 1.42))
+                barrel.addLine(to: mpt(4.5, 1.48))
+                barrel.addLine(to: mpt(8.2, 2.75))
+                barrel.addLine(to: mpt(12.5, 2.75))
+                barrel.addLine(to: mpt(13.8, 3.15))
+                ctx.stroke(barrel, with: fg, style: StrokeStyle(lineWidth: 1.32, lineCap: .round, lineJoin: .round))
+
+                // 3. Two crisp diagonal collar bands across the upper highlighter barrel
+                var bands = Path()
+                bands.move(to: mpt(8.35, -2.65))
+                bands.addLine(to: mpt(8.35, 2.65))
+                bands.move(to: mpt(11.6, -2.65))
+                bands.addLine(to: mpt(11.6, 2.65))
+                ctx.stroke(bands, with: fg, style: StrokeStyle(lineWidth: 1.25, lineCap: .butt))
 
             case .mosaic:
                 let outer = CGRect(x: 3.0, y: 3.0, width: 10.5, height: 10.5)
@@ -307,13 +467,13 @@ struct SnipToolbarSwiftUIView: View {
             // Row 1: Primary Snipaste Toolbar
             // [形状] [折线/箭头] [画笔] [记号笔] [马赛克] [T文字] [橡皮擦] | [↶] [↷] | [录屏] [OCR] [✕] [📌] [💾] [❐]
             HStack(spacing: 4) {
-                slotButton(.shapes, glyph: .shapes, help: tr("形状 (矩形 / 椭圆 / 序号)", "Shapes (Rectangle / Ellipse / Counter)"))
-                slotButton(.lineArrow, glyph: .lineArrow, help: tr("折线 / 箭头", "Line / Arrow"))
-                slotButton(.pencil, glyph: .pencil, help: tr("画笔", "Pencil"))
-                slotButton(.marker, glyph: .marker, help: tr("记号笔", "Marker pen"))
-                slotButton(.mosaic, glyph: .mosaic, help: tr("马赛克 / 高斯模糊", "Mosaic / Blur"))
-                slotButton(.text, glyph: .text, help: tr("文字 (T)", "Text (T)"))
-                slotButton(.eraser, glyph: .eraser, help: tr("橡皮擦", "Eraser"))
+                slotButton(.shapes, glyph: .shapes, help: slotTooltip(tr("矩形 / 椭圆 / 序号 (Tab 切换)", "Rectangle / Ellipse / Counter (Tab)"), tool: vm.lastShapeSubTool))
+                slotButton(.lineArrow, glyph: .lineArrow, help: slotTooltip(tr("折线 / 箭头 (Tab 切换)", "Line / Arrow (Tab)"), tool: vm.lastLineSubTool))
+                slotButton(.pencil, glyph: .pencil, help: slotTooltip(tr("画笔", "Pencil"), tool: .pencil))
+                slotButton(.marker, glyph: .marker, help: slotTooltip(tr("记号笔", "Marker pen"), tool: .marker))
+                slotButton(.mosaic, glyph: .mosaic, help: slotTooltip(tr("马赛克 / 高斯模糊 (Tab 切换)", "Mosaic / Blur (Tab)"), tool: .mosaic))
+                slotButton(.text, glyph: .text, help: slotTooltip(tr("文本", "Text"), tool: .text))
+                slotButton(.eraser, glyph: .eraser, help: slotTooltip(tr("橡皮擦", "Eraser"), tool: .eraser))
 
                 toolbarDivider
 
@@ -342,7 +502,7 @@ struct SnipToolbarSwiftUIView: View {
                     actionGlyphButton(.ocr, help: tr("文字识别 OCR (⌘O)", "Extract Text OCR (⌘O)")) { vm.onOCR?() }
                 }
                 actionGlyphButton(.cancel, help: tr("退出截屏 (Esc)", "Exit Snip (Esc)")) { vm.onCancel?() }
-                actionGlyphButton(.pin, help: tr("贴到屏幕 (F3)", "Pin to Screen (F3)")) { vm.onPin?() }
+                actionGlyphButton(.pin, help: tr("贴到屏幕 (⌘T / F3)", "Pin to Screen (⌘T / F3)")) { vm.onPin?() }
                 actionGlyphButton(.save, help: tr("保存图片 (⌘S) / 快捷保存 (⇧⌘S)", "Save Image (⌘S) / Quick Save (⇧⌘S)")) { vm.onSave?() }
                 actionGlyphButton(.copy, help: tr("复制到剪贴板 (⌘C / Enter)", "Copy to Clipboard (⌘C / Enter)")) { vm.onConfirmCopy?() }
             }
@@ -440,15 +600,16 @@ struct SnipToolbarSwiftUIView: View {
                     } else {
                         HStack(spacing: 5) {
                             ForEach([2.0, 4.0, 8.0], id: \.self) { preset in
-                                let isHit = abs(vm.style.lineWidth - preset) < 1.1
+                                let isHit = abs(vm.style.lineWidth - preset) < 0.45
                                 Circle()
                                     .fill(isHit ? Color.white : Color.white.opacity(0.42))
                                     .frame(width: preset + 4, height: preset + 4)
                                     .frame(width: 16, height: 16)
                                     .background(
-                                        Circle().fill(isHit ? Color.white.opacity(0.16) : Color.clear)
+                                        Circle().fill(isHit ? Color.white.opacity(0.18) : Color.clear)
                                     )
                                     .contentShape(Rectangle())
+                                    .help("\(Int(preset))px")
                                     .onTapGesture {
                                         vm.style.lineWidth = preset
                                         vm.onStyleChanged?(vm.style)
@@ -541,6 +702,12 @@ struct SnipToolbarSwiftUIView: View {
         // Padding inside transparent NSPanel so borders & drop shadows are NEVER clipped!
         .padding(8)
         .fixedSize(horizontal: true, vertical: true)
+    }
+
+    private func slotTooltip(_ base: String, tool: AnnotationToolType) -> String {
+        let hk = prefs.hotkey(for: tool)
+        guard hk.isEnabled else { return base }
+        return "\(base) (\(hk.displayString))"
     }
 
     private func slotButton(_ slot: SnipToolbarSlot, glyph: SnipasteGlyphIcon.Glyph, help: String) -> some View {
