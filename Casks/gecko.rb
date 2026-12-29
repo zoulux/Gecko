@@ -28,6 +28,8 @@ cask "gecko" do
     end
   end
 
+  uninstall quit: "com.gecko.snipaste"
+
   zap trash: [
     "~/.gecko",
     "~/Library/Preferences/com.gecko.snipaste.plist",
