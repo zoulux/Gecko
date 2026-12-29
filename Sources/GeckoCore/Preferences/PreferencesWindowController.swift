@@ -419,9 +419,10 @@ struct PreferencesRootView: View {
                         }
                     }
 
-                    HStack(spacing: 22) {
+                    HStack(spacing: 18) {
                         Toggle(tr("捕捉鼠标指针", "Capture mouse cursor"), isOn: $prefs.config.captureCursor)
                         Toggle(tr("完全禁用指针显示", "Hide cursor completely"), isOn: $prefs.config.completelyDisableCursor)
+                        Toggle(tr("截屏时隐藏贴图", "Hide pins while snipping"), isOn: $prefs.config.hidePinsDuringSnip)
                     }
 
                     HStack(spacing: 16) {
@@ -572,6 +573,7 @@ struct PreferencesRootView: View {
                         Toggle(tr("鼠标滚轮缩放时以指针为中心", "Zoom around mouse cursor"), isOn: $prefs.config.pinZoomAtCursor)
                         Toggle(tr("平滑缩放", "Smooth scaling"), isOn: $prefs.config.pinSmoothScaling)
                         Toggle(tr("固定到所有虚拟桌面", "Show on all Desktops / Spaces"), isOn: $prefs.config.pinToAllSpaces)
+                        Toggle(tr("截屏时隐藏贴图", "Hide pinned images while snipping"), isOn: $prefs.config.hidePinsDuringSnip)
                         Toggle(tr("缩略图接受\"重置\"操作", "Thumbnails accept Reset action"), isOn: $prefs.config.thumbnailAcceptsReset)
                         Toggle(tr("边框闪烁时使窗口半透明", "Make translucent when border flashes"), isOn: $prefs.config.translucentOnFlash)
                         Toggle(tr("切换到另一分组时自动闪烁贴图", "Flash images when switching groups"), isOn: $prefs.config.flashOnGroupSwitch)

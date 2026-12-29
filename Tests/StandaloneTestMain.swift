@@ -969,7 +969,45 @@ func runAllTests() async throws {
             "Dark-mode white-on-black QR code decoded via inversion fallback"
         )
 
-        print("✅ [PASS] 9/9 自动语种方向识别 (中⇄英)、系统 TranslationSession、多屏窗口探测与一图多码/紧裁/反色二维码识别测试")
+        // 4. Verify `hidePinsDuringSnip` defaults to false, YAML round-trips, PinPanel stays visible & detectable by default, and hides/restores when enabled
+        expect(GeckoConfigPayload().hidePinsDuringSnip == false, "hidePinsDuringSnip defaults to false (keep pins visible while snipping)")
+        var pinHideCfg = GeckoConfigPayload()
+        pinHideCfg.hidePinsDuringSnip = true
+        let pinHideYAML = GeckoYAMLCodec.encode(pinHideCfg)
+        expect(
+            pinHideYAML.contains("hidePinsDuringSnip: true") &&
+            GeckoYAMLCodec.decode(pinHideYAML)?.hidePinsDuringSnip == true,
+            "hidePinsDuringSnip round-trips through annotated YAML"
+        )
+
+        let savedAutoBackup = AppPreferences.shared.config.autoBackup
+        AppPreferences.shared.config.autoBackup = false
+        defer { AppPreferences.shared.config.autoBackup = savedAutoBackup }
+
+        let testPinImg = makeTestImage(width: 240, height: 160, text: "Pin")
+        let testPinRect = NSRect(x: 220, y: 260, width: 120, height: 80)
+        let testPin = PinManager.shared.pinImage(testPinImg, at: testPinRect, skipFlash: true)
+        defer { PinManager.shared.closePanel(testPin, permanentDestroy: true) }
+
+        expect(testPin.hidesOnDeactivate == false, "PinPanel never auto-hides on app deactivation")
+        let pinWinIDs = PinManager.shared.visibleCurrentGroupPinWindowIDs
+        expect(testPin.windowNumber > 0 && pinWinIDs.contains(CGWindowID(testPin.windowNumber)), "Visible PinPanel windowID exposed for ScreenSnapshotService & WindowDetector inclusion")
+
+        PinManager.shared.setTemporarilyHiddenForSnip(true)
+        expect(
+            !testPin.isVisible &&
+            PinManager.shared.visibleCurrentGroupPinWindowIDs.isEmpty &&
+            PinManager.shared.arePinsHidden == false,
+            "setTemporarilyHiddenForSnip(true) hides PinPanel without mutating manual arePinsHidden state"
+        )
+        PinManager.shared.setTemporarilyHiddenForSnip(false)
+        expect(
+            testPin.isVisible &&
+            PinManager.shared.visibleCurrentGroupPinWindowIDs.contains(CGWindowID(testPin.windowNumber)),
+            "setTemporarilyHiddenForSnip(false) restores PinPanel after snip finishes"
+        )
+
+        print("✅ [PASS] 9/9 自动语种方向识别 (中⇄英)、系统 TranslationSession、多屏窗口/贴图探测与一图多码/紧裁/反色二维码识别测试")
     }
 
     print("\n🎉 All 9 test suites (\(passedChecks) assertions) passed!")

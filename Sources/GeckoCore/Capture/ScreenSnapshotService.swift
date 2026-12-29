@@ -211,6 +211,7 @@ public enum ScreenSnapshotService {
     @MainActor
     public static func captureAllDisplays(
         excludingProcessID: pid_t? = nil,
+        includedOwnWindowIDs: Set<CGWindowID> = [],
         prefs: AppPreferences = .shared
     ) async throws -> [DisplaySnapshot] {
         let screens = NSScreen.screens
@@ -258,7 +259,9 @@ public enum ScreenSnapshotService {
 
             let excludedWindows: [SCWindow]
             if let pid = excludingProcessID {
-                excludedWindows = shareableContent.windows.filter { $0.owningApplication?.processID == pid }
+                excludedWindows = shareableContent.windows.filter { win in
+                    win.owningApplication?.processID == pid && !includedOwnWindowIDs.contains(win.windowID)
+                }
             } else {
                 excludedWindows = []
             }

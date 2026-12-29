@@ -90,6 +90,14 @@ public final class SnipSessionController: SnipCanvasDelegate {
         // If user has NOT granted macOS Screen Recording permission (e.g. they only want screenshots without opening
         // video/screen recording permissions), seamlessly use Apple's built-in interactive `/usr/sbin/screencapture -i`
         // (0 permissions required!), then open the captured region directly in Gecko's annotation/Pin/OCR canvas!
+        let shouldHidePins = prefs.config.hidePinsDuringSnip
+        if shouldHidePins {
+            PinManager.shared.setTemporarilyHiddenForSnip(true)
+        }
+        let visiblePinWindowIDs: Set<CGWindowID> = shouldHidePins
+            ? []
+            : PinManager.shared.visibleCurrentGroupPinWindowIDs
+
         if !PermissionsManager.hasScreenRecordingPermission {
             GeckoLogger.shared.log("未开启录屏权限，使用系统免权限交互截图通道 (/usr/sbin/screencapture -i)", level: .normal, category: "Snip")
             startZeroPermissionSystemSnip(mode: mode)
@@ -98,9 +106,12 @@ public final class SnipSessionController: SnipCanvasDelegate {
 
         // Capture z-ordered window geometry BEFORE opening Gecko's own overlay windows!
         let startTs = DispatchTime.now()
-        let detector = WindowDetector(warmUpAccessibility: prefs.config.autoDetectUIElements)
+        let detector = WindowDetector(
+            includedOwnWindowIDs: visiblePinWindowIDs,
+            warmUpAccessibility: prefs.config.autoDetectUIElements
+        )
         GeckoLogger.shared.log(
-            "窗口探测器就绪: 候选窗口=\(detector.windowCount), 辅助功能=\(PermissionsManager.hasAccessibilityPermission), 元素识别=\(prefs.config.autoDetectUIElements)",
+            "窗口探测器就绪: 候选窗口=\(detector.windowCount), 保留贴图=\(visiblePinWindowIDs.count), 辅助功能=\(PermissionsManager.hasAccessibilityPermission), 元素识别=\(prefs.config.autoDetectUIElements)",
             level: .normal,
             category: "Snip"
         )
@@ -111,6 +122,7 @@ public final class SnipSessionController: SnipCanvasDelegate {
             do {
                 let snapshots = try await ScreenSnapshotService.captureAllDisplays(
                     excludingProcessID: ProcessInfo.processInfo.processIdentifier,
+                    includedOwnWindowIDs: visiblePinWindowIDs,
                     prefs: self.prefs
                 )
                 let elapsedMs = (DispatchTime.now().uptimeNanoseconds - startTs.uptimeNanoseconds) / 1_000_000
@@ -152,7 +164,10 @@ public final class SnipSessionController: SnipCanvasDelegate {
 
             await MainActor.run {
                 self.isSnipping = false
-                guard let cgImg = captured else { return }
+                guard let cgImg = captured else {
+                    PinManager.shared.setTemporarilyHiddenForSnip(false)
+                    return
+                }
                 self.handleZeroPermissionCapturedImage(cgImg, mode: mode)
             }
         }
@@ -170,6 +185,7 @@ public final class SnipSessionController: SnipCanvasDelegate {
         )
 
         if mode == .autoCopyOnSelect {
+            PinManager.shared.setTemporarilyHiddenForSnip(false)
             triggerAutoSaveIfEnabled(cgImage)
             let nsImg = NSImage(cgImage: cgImage, size: logicalSize)
             let pb = NSPasteboard.general
@@ -319,6 +335,7 @@ public final class SnipSessionController: SnipCanvasDelegate {
         draftAnnotation = nil
         selectedAnnotationID = nil
         isSnipping = false
+        PinManager.shared.setTemporarilyHiddenForSnip(false)
     }
 
     /// Triggered when global `F3` is pressed while snipping is active!

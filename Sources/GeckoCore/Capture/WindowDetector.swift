@@ -130,6 +130,7 @@ public final class WindowDetector {
 
     public init(
         excludingPID: pid_t = ProcessInfo.processInfo.processIdentifier,
+        includedOwnWindowIDs: Set<CGWindowID> = [],
         warmUpAccessibility: Bool = false
     ) {
         let screens = NSScreen.screens.map(\.frame)
@@ -145,16 +146,25 @@ public final class WindowDetector {
             kCGNullWindowID
         ) as? [[String: Any]] {
             for info in infoList {
-                guard let pid = info[kCGWindowOwnerPID as String] as? pid_t,
-                      pid != excludingPID else { continue }
+                let winNum = CGWindowID((info[kCGWindowNumber as String] as? Int) ?? 0)
+                let isIncludedOwnPin = (winNum > 0 && includedOwnWindowIDs.contains(winNum))
 
-                let owner = (info[kCGWindowOwnerName as String] as? String) ?? ""
-                let title = (info[kCGWindowName as String] as? String) ?? ""
+                guard let pid = info[kCGWindowOwnerPID as String] as? pid_t,
+                      (pid != excludingPID || isIncludedOwnPin) else { continue }
+
+                let owner = isIncludedOwnPin
+                    ? tr("贴图", "Pinned Image")
+                    : ((info[kCGWindowOwnerName as String] as? String) ?? "")
+                let title = isIncludedOwnPin
+                    ? ""
+                    : ((info[kCGWindowName as String] as? String) ?? "")
                 let layer = (info[kCGWindowLayer as String] as? Int) ?? 0
                 let alpha = (info[kCGWindowAlpha as String] as? Double) ?? 1.0
 
                 let bundleID: String
-                if let cached = bundleCache[pid] {
+                if isIncludedOwnPin {
+                    bundleID = ""
+                } else if let cached = bundleCache[pid] {
                     bundleID = cached
                 } else {
                     let resolved = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
@@ -162,7 +172,7 @@ public final class WindowDetector {
                     bundleID = resolved
                 }
 
-                if bundleID == "com.apple.dock" || owner == "程序坞" || owner == "Dock" {
+                if !isIncludedOwnPin && (bundleID == "com.apple.dock" || owner == "程序坞" || owner == "Dock") {
                     detectedDockPID = pid
                 }
 
@@ -170,6 +180,22 @@ public final class WindowDetector {
                       let cgRect = CGRect(dictionaryRepresentation: boundsDict) else { continue }
 
                 let appKitRect = CoordinateConverter.cgRectToAppKit(cgRect, primaryHeight: primaryHeight)
+
+                if isIncludedOwnPin {
+                    guard alpha > 0.02, appKitRect.width >= 12, appKitRect.height >= 12 else { continue }
+                    // Store `pid: 0` so Accessibility element probing never sends synchronous self-IPC to Gecko's own MainActor!
+                    entries.append(
+                        WindowCandidate(
+                            rect: appKitRect,
+                            ownerName: owner,
+                            title: title,
+                            bundleID: "",
+                            pid: 0,
+                            layer: layer
+                        )
+                    )
+                    continue
+                }
 
                 guard Self.shouldIncludeWindow(
                     ownerName: owner,

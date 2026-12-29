@@ -89,6 +89,7 @@ public final class PinPanel: NSPanel {
         self.isOpaque = false
         self.backgroundColor = .clear
         self.hasShadow = prefs.config.pinWindowShadow
+        self.hidesOnDeactivate = false
         self.level = .floating
         self.updateSpaceBehavior()
         self.isMovableByWindowBackground = false

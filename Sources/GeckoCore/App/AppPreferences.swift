@@ -401,6 +401,7 @@ public struct GeckoConfigPayload: Codable {
     public var autoDetectUIElements: Bool = true
     public var captureCursor: Bool = false
     public var completelyDisableCursor: Bool = false
+    public var hidePinsDuringSnip: Bool = false
     public var maxHistoryRegions: Int = 8
     public var loopHistoryRegions: Bool = false
     public var maxHistoryRecords: Int = 20
@@ -861,6 +862,7 @@ public final class AppPreferences: ObservableObject {
         config.autoDetectUIElements = d.autoDetectUIElements
         config.captureCursor = d.captureCursor
         config.completelyDisableCursor = d.completelyDisableCursor
+        config.hidePinsDuringSnip = d.hidePinsDuringSnip
         config.maxHistoryRegions = d.maxHistoryRegions
         config.loopHistoryRegions = d.loopHistoryRegions
         config.maxHistoryRecords = d.maxHistoryRecords
@@ -890,6 +892,7 @@ public final class AppPreferences: ObservableObject {
         config.pinZoomAtCursor = d.pinZoomAtCursor
         config.pinSmoothScaling = d.pinSmoothScaling
         config.pinToAllSpaces = d.pinToAllSpaces
+        config.hidePinsDuringSnip = d.hidePinsDuringSnip
         config.thumbnailAcceptsReset = d.thumbnailAcceptsReset
         config.translucentOnFlash = d.translucentOnFlash
         config.flashOnGroupSwitch = d.flashOnGroupSwitch

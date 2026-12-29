@@ -10,6 +10,7 @@ public final class PinManager {
     public let totalGroups: Int = 5
     public private(set) var currentGroupIndex: Int = 0
     public private(set) var arePinsHidden: Bool = false
+    public private(set) var isTemporarilyHiddenForSnip: Bool = false
     public private(set) var activePins: [PinPanel] = []
     public private(set) var closedRecoverablePins: [PinPanel] = []
 
@@ -28,6 +29,38 @@ public final class PinManager {
 
     public var currentGroupPins: [PinPanel] {
         activePins.filter { $0.groupIndex == currentGroupIndex }
+    }
+
+    /// Window IDs (`CGWindowID`) of currently visible floating `PinPanel`s in the active group,
+    /// used so screenshots include on-screen Pins by default when `hidePinsDuringSnip == false`.
+    public var visibleCurrentGroupPinWindowIDs: Set<CGWindowID> {
+        guard !arePinsHidden && !isTemporarilyHiddenForSnip else { return [] }
+        var ids = Set<CGWindowID>()
+        for pin in currentGroupPins where pin.isVisible && pin.windowNumber > 0 {
+            ids.insert(CGWindowID(pin.windowNumber))
+        }
+        return ids
+    }
+
+    /// Temporarily hides or restores current-group Pins during an active snip session when `hidePinsDuringSnip == true`,
+    /// without altering the user's manual `arePinsHidden` (`⇧F3`) toggle state.
+    public func setTemporarilyHiddenForSnip(_ hidden: Bool) {
+        if hidden {
+            guard !isTemporarilyHiddenForSnip else { return }
+            isTemporarilyHiddenForSnip = true
+            guard !arePinsHidden else { return }
+            for pin in currentGroupPins {
+                pin.hideAttachedWindows()
+                pin.orderOut(nil)
+            }
+        } else {
+            guard isTemporarilyHiddenForSnip else { return }
+            isTemporarilyHiddenForSnip = false
+            guard !arePinsHidden else { return }
+            for pin in currentGroupPins {
+                pin.orderFrontRegardless()
+            }
+        }
     }
 
     // MARK: - Pin Creation (From Snip, From Text, From Clipboard F3)
