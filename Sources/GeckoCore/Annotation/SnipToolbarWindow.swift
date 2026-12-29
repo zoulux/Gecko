@@ -499,7 +499,7 @@ struct SnipToolbarSwiftUIView: View {
                 }
 
                 if prefs.config.enableOCR {
-                    actionGlyphButton(.ocr, help: tr("文字识别 OCR (⌘O)", "Extract Text OCR (⌘O)")) { vm.onOCR?() }
+                    actionGlyphButton(.ocr, help: tr("文字 / 二维码识别 (⌘O)", "Extract Text & QR Code (⌘O)")) { vm.onOCR?() }
                 }
                 actionGlyphButton(.cancel, help: tr("退出截屏 (Esc)", "Exit Snip (Esc)")) { vm.onCancel?() }
                 actionGlyphButton(.pin, help: tr("贴到屏幕 (⌘T / F3)", "Pin to Screen (⌘T / F3)")) { vm.onPin?() }

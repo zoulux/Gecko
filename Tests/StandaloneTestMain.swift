@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import CoreGraphics
+import CoreImage
 import CoreMedia
 import CoreVideo
 import Foundation
@@ -881,7 +882,94 @@ func runAllTests() async throws {
         )
         expect(GeckoConfigPayload().autoDetectUIElements == true, "Factory default enables autoDetectUIElements when Accessibility is granted")
 
-        print("✅ [PASS] 9/9 自动语种方向识别 (中⇄英)、系统 TranslationSession 状态检测、LLM 翻译协议与多屏窗口层级探测测试")
+        // Verify QR Code & Multi-QR Detection (standard poster, Wi-Fi payload, zero-margin tight crop, and dark-mode white-on-black QR)
+        func generateQRCodeCGImage(_ message: String, scale: CGFloat = 7.0, quietZone: CGFloat = 24.0, invert: Bool = false) -> CGImage {
+            let filter = CIFilter(name: "CIQRCodeGenerator")!
+            filter.setValue(Data(message.utf8), forKey: "inputMessage")
+            filter.setValue("M", forKey: "inputCorrectionLevel")
+            var ci = filter.outputImage!.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            if quietZone == 0 {
+                // CIQRCodeGenerator includes a 1-module quiet border (~scale px); crop right into the black finder modules!
+                let insetRect = ci.extent.insetBy(dx: scale, dy: scale)
+                ci = ci.cropped(to: insetRect)
+            }
+            if invert, let inv = CIFilter(name: "CIColorInvert") {
+                inv.setValue(ci, forKey: kCIInputImageKey)
+                ci = inv.outputImage!
+            }
+            let rawCG = CIContext(options: nil).createCGImage(ci, from: ci.extent)!
+            guard quietZone > 0 else { return rawCG }
+
+            let w = rawCG.width + Int(quietZone * 2)
+            let h = rawCG.height + Int(quietZone * 2)
+            let ctx = CGContext(
+                data: nil,
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )!
+            ctx.setFillColor((invert ? NSColor.black : NSColor.white).cgColor)
+            ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+            ctx.interpolationQuality = .none
+            ctx.draw(rawCG, in: CGRect(x: Int(quietZone), y: Int(quietZone), width: rawCG.width, height: rawCG.height))
+            return ctx.makeImage()!
+        }
+
+        // 1. Multi-QR side-by-side image (URL QR on left + Wi-Fi QR on right)
+        let qrLeft = generateQRCodeCGImage("https://github.com/zoulux/Gecko")
+        let qrRight = generateQRCodeCGImage("WIFI:T:WPA;S:GeckoOffice;P:SuperSecret88;;")
+        let multiCanvasW = qrLeft.width + qrRight.width + 60
+        let multiCanvasH = max(qrLeft.height, qrRight.height) + 40
+        let multiCtx = CGContext(
+            data: nil,
+            width: multiCanvasW,
+            height: multiCanvasH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        multiCtx.setFillColor(NSColor.white.cgColor)
+        multiCtx.fill(CGRect(x: 0, y: 0, width: multiCanvasW, height: multiCanvasH))
+        multiCtx.interpolationQuality = .none
+        multiCtx.draw(qrLeft, in: CGRect(x: 16, y: 20, width: qrLeft.width, height: qrLeft.height))
+        multiCtx.draw(qrRight, in: CGRect(x: qrLeft.width + 36, y: 20, width: qrRight.width, height: qrRight.height))
+        let multiQRImage = multiCtx.makeImage()!
+
+        let multiHits = OCRService.detectBarcodesSync(in: multiQRImage)
+        expect(multiHits.count == 2, "Detects both QR codes in multi-QR screenshot (got \(multiHits.count))")
+        expect(
+            multiHits.first?.payload == "https://github.com/zoulux/Gecko" &&
+            multiHits.first?.openableURL?.absoluteString == "https://github.com/zoulux/Gecko",
+            "Left QR code decoded with openable browser URL"
+        )
+        expect(
+            multiHits.last?.wifiInfo?.ssid == "GeckoOffice" &&
+            multiHits.last?.wifiInfo?.password == "SuperSecret88",
+            "Right Wi-Fi QR code decoded with SSID & password extraction"
+        )
+
+        // 2. Zero-margin tightly cropped QR code (0px white border)
+        let tightCroppedQR = generateQRCodeCGImage("www.example.com/qr-tight", scale: 5.0, quietZone: 0)
+        let tightHits = OCRService.detectBarcodesSync(in: tightCroppedQR)
+        expect(
+            tightHits.first?.payload == "www.example.com/qr-tight" &&
+            tightHits.first?.openableURL?.absoluteString == "https://www.example.com/qr-tight",
+            "Zero-margin tightly-cropped QR code recovered and bare www. link normalized to https://"
+        )
+
+        // 3. Dark-mode inverted QR code (white modules on black background)
+        let darkModeQR = generateQRCodeCGImage("https://github.com/zoulux/homebrew-gecko", scale: 6.0, quietZone: 12.0, invert: true)
+        let darkHits = OCRService.detectBarcodesSync(in: darkModeQR)
+        expect(
+            darkHits.first?.payload == "https://github.com/zoulux/homebrew-gecko",
+            "Dark-mode white-on-black QR code decoded via inversion fallback"
+        )
+
+        print("✅ [PASS] 9/9 自动语种方向识别 (中⇄英)、系统 TranslationSession、多屏窗口探测与一图多码/紧裁/反色二维码识别测试")
     }
 
     print("\n🎉 All 9 test suites (\(passedChecks) assertions) passed!")

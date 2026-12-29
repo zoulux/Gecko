@@ -1,9 +1,115 @@
 import AppKit
 import CoreGraphics
+import CoreImage
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 import Vision
+
+public struct WiFiQRInfo: Sendable, Equatable {
+    public let ssid: String
+    public let password: String
+
+    public init(ssid: String, password: String) {
+        self.ssid = ssid
+        self.password = password
+    }
+}
+
+public struct DetectedBarcodeItem: Sendable, Equatable, Identifiable {
+    public let id: String
+    public let payload: String
+    public let symbologyRaw: String
+    public let isQRCode: Bool
+    public let normalizedBox: CGRect
+
+    public init(
+        payload: String,
+        symbologyRaw: String,
+        isQRCode: Bool,
+        normalizedBox: CGRect = .zero
+    ) {
+        self.id = "\(symbologyRaw):\(payload)"
+        self.payload = payload
+        self.symbologyRaw = symbologyRaw
+        self.isQRCode = isQRCode
+        self.normalizedBox = normalizedBox
+    }
+
+    public var kindBadge: String {
+        if let wifi = wifiInfo {
+            return wifi.ssid.isEmpty ? tr("二维码 · Wi-Fi", "QR · Wi-Fi") : tr("二维码 · Wi-Fi (\(wifi.ssid))", "QR · Wi-Fi (\(wifi.ssid))")
+        }
+        if isQRCode {
+            return tr("二维码", "QR Code")
+        }
+        let shortSym = symbologyRaw
+            .replacingOccurrences(of: "VNBarcodeSymbology", with: "")
+            .uppercased()
+        return shortSym.isEmpty ? tr("条形码", "Barcode") : "\(tr("条形码", "Barcode")) · \(shortSym)"
+    }
+
+    /// Returns a safe browser/mail URL if `payload` represents an `http(s)://`, `mailto:`, or `www.` web link.
+    public var openableURL: URL? {
+        let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("\n"), !trimmed.contains(" ") else {
+            return nil
+        }
+        let candidate: String
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("mailto:") {
+            candidate = trimmed
+        } else if lower.hasPrefix("www.") && trimmed.count > 6 && trimmed.contains(".") {
+            candidate = "https://" + trimmed
+        } else {
+            return nil
+        }
+        if let direct = URL(string: candidate), (direct.host != nil || lower.hasPrefix("mailto:")) {
+            return direct
+        }
+        if let encoded = candidate.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+           let fallback = URL(string: encoded),
+           fallback.host != nil {
+            return fallback
+        }
+        return nil
+    }
+
+    /// Parses standard `WIFI:T:WPA;S:MySSID;P:MyPassword;;` QR payloads.
+    public var wifiInfo: WiFiQRInfo? {
+        let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.uppercased().hasPrefix("WIFI:") else { return nil }
+        let body = String(trimmed.dropFirst(5))
+        var ssid = ""
+        var password = ""
+        var token = ""
+        var escaped = false
+        var fields: [String] = []
+        for ch in body {
+            if escaped {
+                token.append(ch)
+                escaped = false
+            } else if ch == "\\" {
+                escaped = true
+            } else if ch == ";" {
+                fields.append(token)
+                token = ""
+            } else {
+                token.append(ch)
+            }
+        }
+        if !token.isEmpty { fields.append(token) }
+        for field in fields {
+            if field.uppercased().hasPrefix("S:") {
+                ssid = String(field.dropFirst(2))
+            } else if field.uppercased().hasPrefix("P:") {
+                password = String(field.dropFirst(2))
+            }
+        }
+        guard !ssid.isEmpty || !password.isEmpty else { return nil }
+        return WiFiQRInfo(ssid: ssid, password: password)
+    }
+}
 
 public struct OCRRecognitionResult: Sendable, Equatable {
     public let text: String
@@ -682,6 +788,157 @@ public enum OCRService {
             return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return text
+    }
+
+    // MARK: - 3. Offline Multi-Stage QR Code & Barcode Detection (Apple Vision + Quiet-Zone & Dark-Mode Fallback)
+
+    public static func detectBarcodes(in cgImage: CGImage) async -> [DetectedBarcodeItem] {
+        await Task.detached(priority: .userInitiated) {
+            detectBarcodesSync(in: cgImage)
+        }.value
+    }
+
+    /// Detects one or multiple QR codes / 2D codes / 1D barcodes in `cgImage` sorted top-to-bottom, left-to-right.
+    /// Automatically recovers tightly-cropped QR codes missing their white quiet-zone border as well as dark-mode (white-on-black) QR codes.
+    public static func detectBarcodesSync(in cgImage: CGImage) -> [DetectedBarcodeItem] {
+        // Stage 1: Direct fast Vision barcode scan (~2-4ms)
+        let direct = performVisionAndCIBarcodeScan(on: cgImage, useCIFallback: false)
+        if !direct.isEmpty {
+            return direct
+        }
+
+        // Stage 2: Tightly-cropped selection missing 4-module white quiet zone (or tiny <180px thumbnail)
+        if let paddedWhite = makeQuietZonePaddedImage(from: cgImage, invertColors: false) {
+            let paddedHits = performVisionAndCIBarcodeScan(on: paddedWhite, useCIFallback: true)
+            if !paddedHits.isEmpty {
+                return paddedHits
+            }
+        }
+
+        // Stage 3: Dark-mode / terminal inverted QR code (white modules on dark background)
+        if let paddedInverted = makeQuietZonePaddedImage(from: cgImage, invertColors: true) {
+            let invertedHits = performVisionAndCIBarcodeScan(on: paddedInverted, useCIFallback: true)
+            if !invertedHits.isEmpty {
+                return invertedHits
+            }
+        }
+
+        return []
+    }
+
+    private static func performVisionAndCIBarcodeScan(on cgImage: CGImage, useCIFallback: Bool) -> [DetectedBarcodeItem] {
+        var rawItems: [DetectedBarcodeItem] = []
+
+        let request = VNDetectBarcodesRequest()
+        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        try? handler.perform([request])
+
+        for obs in (request.results ?? []) {
+            guard let payload = obs.payloadStringValue?.trimmingCharacters(in: .newlines),
+                  !payload.isEmpty else { continue }
+            let sym = obs.symbology
+            let isQR = (sym == .qr || sym == .microQR || sym == .aztec || sym == .dataMatrix)
+            rawItems.append(
+                DetectedBarcodeItem(
+                    payload: payload,
+                    symbologyRaw: sym.rawValue,
+                    isQRCode: isQR,
+                    normalizedBox: obs.boundingBox
+                )
+            )
+        }
+
+        if rawItems.isEmpty && useCIFallback,
+           let detector = CIDetector(
+               ofType: CIDetectorTypeQRCode,
+               context: nil,
+               options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]
+           ) {
+            let ciImg = CIImage(cgImage: cgImage)
+            let w = max(1.0, CGFloat(cgImage.width))
+            let h = max(1.0, CGFloat(cgImage.height))
+            for feature in detector.features(in: ciImg) {
+                guard let qr = feature as? CIQRCodeFeature,
+                      let payload = qr.messageString?.trimmingCharacters(in: .newlines),
+                      !payload.isEmpty else { continue }
+                let normBox = CGRect(
+                    x: qr.bounds.minX / w,
+                    y: qr.bounds.minY / h,
+                    width: qr.bounds.width / w,
+                    height: qr.bounds.height / h
+                )
+                rawItems.append(
+                    DetectedBarcodeItem(
+                        payload: payload,
+                        symbologyRaw: VNBarcodeSymbology.qr.rawValue,
+                        isQRCode: true,
+                        normalizedBox: normBox
+                    )
+                )
+            }
+        }
+
+        guard !rawItems.isEmpty else { return [] }
+
+        // Sort visually top-to-bottom (Vision normalized Y is bottom-left: larger midY = higher), then left-to-right
+        let sorted = rawItems.sorted { a, b in
+            let dy = abs(a.normalizedBox.midY - b.normalizedBox.midY)
+            if dy <= 0.08 {
+                return a.normalizedBox.minX < b.normalizedBox.minX
+            }
+            return a.normalizedBox.midY > b.normalizedBox.midY
+        }
+
+        // Deduplicate identical payloads while preserving visual order
+        var seenPayloads = Set<String>()
+        var unique: [DetectedBarcodeItem] = []
+        for item in sorted {
+            if seenPayloads.insert(item.payload).inserted {
+                unique.append(item)
+            }
+        }
+        return unique
+    }
+
+    private static func makeQuietZonePaddedImage(from source: CGImage, invertColors: Bool) -> CGImage? {
+        var workingImage = source
+        if invertColors {
+            let ci = CIImage(cgImage: source)
+            if let filter = CIFilter(name: "CIColorInvert") {
+                filter.setValue(ci, forKey: kCIInputImageKey)
+                if let out = filter.outputImage,
+                   let inverted = CIContext(options: nil).createCGImage(out, from: out.extent) {
+                    workingImage = inverted
+                }
+            }
+        }
+
+        // Upscale tiny QR thumbnails (< 200px) with nearest-neighbor so module edges remain crisp
+        let scale: Int = (min(workingImage.width, workingImage.height) < 200) ? 2 : 1
+        let drawW = workingImage.width * scale
+        let drawH = workingImage.height * scale
+        let margin = max(28, min(drawW, drawH) / 6)
+        let totalW = drawW + margin * 2
+        let totalH = drawH + margin * 2
+
+        let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: totalW,
+            height: totalH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: totalW, height: totalH))
+        ctx.interpolationQuality = (scale > 1) ? .none : .medium
+        ctx.draw(workingImage, in: CGRect(x: margin, y: margin, width: drawW, height: drawH))
+        return ctx.makeImage()
     }
 }
 

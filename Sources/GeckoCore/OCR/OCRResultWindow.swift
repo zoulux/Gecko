@@ -14,6 +14,7 @@ public final class OCRResultViewModel: ObservableObject {
     @Published public var currentEngine: OCREngineType = .systemVision
     @Published public var toastText: String?
     @Published public var isLineMerged: Bool = false
+    @Published public var detectedBarcodes: [DetectedBarcodeItem] = []
 
     // Translation states (Swift TranslationSession priority + OpenAI-compatible LLM)
     @Published public var isTranslationVisible: Bool = false
@@ -55,6 +56,7 @@ public final class OCRResultViewModel: ObservableObject {
         let targetEngine = engine ?? AppPreferences.shared.ocrPrimaryEngine
         self.currentEngine = targetEngine
         self.recognizedText = ""
+        self.detectedBarcodes = []
         self.isLoading = true
         self.isStreamingOCR = false
         self.errorMessage = nil
@@ -65,6 +67,17 @@ public final class OCRResultViewModel: ObservableObject {
 
         let imageSnapshot = self.cgImage
         activeTask = Task { @MainActor in
+            // 1. Run local offline QR / Barcode detection immediately (~3ms) so QR cards appear at the top without waiting for LLM!
+            async let barcodeJob = OCRService.detectBarcodes(in: imageSnapshot)
+            let barcodes = await barcodeJob
+            guard !Task.isCancelled else { return }
+            self.detectedBarcodes = barcodes
+            if barcodes.count >= 2 {
+                self.onRequestPanelExpand?(true)
+            }
+
+            // 2. If user selected LLM engine on a pure QR image with zero text needed, still attempt OCR gracefully,
+            //    or run the configured OCR engine to extract any accompanying text below the QR card.
             do {
                 let result = try await OCRService.recognize(
                     cgImage: imageSnapshot,
@@ -86,13 +99,22 @@ public final class OCRResultViewModel: ObservableObject {
                 self.isStreamingOCR = false
                 let charCount = result.text.count
                 let shortEngine = (result.engineUsed == .systemVision) ? "Vision" : AppPreferences.shared.ocrLLMModel
+                if !self.detectedBarcodes.isEmpty && !result.text.isEmpty {
+                    self.onRequestPanelExpand?(true)
+                }
                 self.statusText = tr(
                     "\(shortEngine) · \(result.elapsedMs)ms · \(charCount)字",
                     "\(shortEngine) · \(result.elapsedMs)ms · \(charCount) chars"
                 )
 
                 if result.text.isEmpty {
-                    self.showToast(tr("未检测到文字", "No text detected"))
+                    if !self.detectedBarcodes.isEmpty {
+                        if AppPreferences.shared.ocrAutoCopyResult {
+                            self.copyAllBarcodesToClipboard(autoCopied: true)
+                        }
+                    } else {
+                        self.showToast(tr("未检测到文字或二维码", "No text or QR code detected"))
+                    }
                 } else if AppPreferences.shared.ocrAutoCopyResult {
                     self.copyToClipboard(autoCopied: true)
                 }
@@ -100,8 +122,20 @@ public final class OCRResultViewModel: ObservableObject {
                 guard !Task.isCancelled else { return }
                 self.isLoading = false
                 self.isStreamingOCR = false
-                self.errorMessage = error.localizedDescription
-                self.statusText = tr("识别失败", "OCR Failed")
+                // If QR codes were already decoded locally (e.g. when LLM endpoint isn't configured), keep the QR result usable!
+                if !self.detectedBarcodes.isEmpty {
+                    self.errorMessage = nil
+                    self.statusText = tr(
+                        "已识别 \(self.detectedBarcodes.count) 个二维码",
+                        "\(self.detectedBarcodes.count) QR code(s) decoded"
+                    )
+                    if AppPreferences.shared.ocrAutoCopyResult {
+                        self.copyAllBarcodesToClipboard(autoCopied: true)
+                    }
+                } else {
+                    self.errorMessage = error.localizedDescription
+                    self.statusText = tr("识别失败", "OCR Failed")
+                }
             }
         }
     }
@@ -125,7 +159,7 @@ public final class OCRResultViewModel: ObservableObject {
     // MARK: - Dual-Engine Translation (Apple TranslationSession Priority + OpenAI LLM)
 
     public func toggleOrRunTranslation() {
-        guard !recognizedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard !effectivePrimaryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         if !isTranslationVisible {
             translationEngine = AppPreferences.shared.config.translationPrimaryEngine
             translationDirection = AppPreferences.shared.config.translationDefaultDirection
@@ -147,7 +181,7 @@ public final class OCRResultViewModel: ObservableObject {
     }
 
     public func runTranslation(forceDownloadApplePack: Bool = false) {
-        let sourceText = recognizedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sourceText = effectivePrimaryText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !sourceText.isEmpty else { return }
 
         activeTranslationTask?.cancel()
@@ -226,12 +260,53 @@ public final class OCRResultViewModel: ObservableObject {
         showToast(tr("✓ 已复制译文", "✓ Translation copied"))
     }
 
+    public var effectivePrimaryText: String {
+        if !recognizedText.isEmpty {
+            return recognizedText
+        }
+        return detectedBarcodes.map(\.payload).joined(separator: "\n")
+    }
+
     public func copyToClipboard(autoCopied: Bool = false) {
-        guard !recognizedText.isEmpty else { return }
+        let target = effectivePrimaryText
+        guard !target.isEmpty else { return }
         let pb = NSPasteboard.general
         pb.clearContents()
-        pb.setString(recognizedText, forType: .string)
+        pb.setString(target, forType: .string)
         showToast(autoCopied ? tr("✓ 已自动复制", "✓ Auto-copied") : tr("✓ 已复制全文", "✓ Copied all"))
+    }
+
+    public func copyBarcode(_ item: DetectedBarcodeItem) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(item.payload, forType: .string)
+        showToast(tr("✓ 已复制二维码内容", "✓ QR content copied"))
+    }
+
+    public func copyWifiPassword(_ password: String) {
+        guard !password.isEmpty else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(password, forType: .string)
+        showToast(tr("✓ 已复制 Wi-Fi 密码", "✓ Wi-Fi password copied"))
+    }
+
+    public func copyAllBarcodesToClipboard(autoCopied: Bool = false) {
+        let joined = detectedBarcodes.map(\.payload).joined(separator: "\n")
+        guard !joined.isEmpty else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(joined, forType: .string)
+        if autoCopied {
+            showToast(tr("✓ 已自动复制二维码", "✓ QR auto-copied"))
+        } else {
+            showToast(tr("✓ 已复制全部二维码", "✓ All QR codes copied"))
+        }
+    }
+
+    public func openBarcodeURL(_ url: URL) {
+        NSWorkspace.shared.open(url)
+        showToast(tr("✓ 已在浏览器中打开", "✓ Opened in browser"))
     }
 
     public func toggleMergeLineBreaks() {
@@ -364,11 +439,25 @@ struct OCRSideCardView: View {
     private let editorBg = Color(red: 0.075, green: 0.082, blue: 0.10).opacity(0.88)
     private let accentCyan = Color(red: 0.15, green: 0.68, blue: 1.0)
 
+    private var headerTitle: String {
+        if !vm.detectedBarcodes.isEmpty {
+            if vm.recognizedText.isEmpty && !vm.isLoading && !vm.isStreamingOCR {
+                return tr("二维码识别", "QR Code")
+            }
+            return tr("二维码与文字识别", "QR & OCR")
+        }
+        return tr("文字识别", "OCR")
+    }
+
+    private var isPureBarcodeWithoutText: Bool {
+        !vm.detectedBarcodes.isEmpty && vm.recognizedText.isEmpty && !vm.isLoading && !vm.isStreamingOCR && vm.errorMessage == nil
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             // 1. Minimalist Draggable HUD Header
             HStack(spacing: 8) {
-                Text(tr("文字识别", "OCR"))
+                Text(headerTitle)
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundColor(.white.opacity(0.92))
 
@@ -385,10 +474,20 @@ struct OCRSideCardView: View {
                             .foregroundColor(Color(red: 0.40, green: 0.86, blue: 1.0))
                             .lineLimit(1)
                     }
-                } else if !vm.isLoading && vm.errorMessage == nil && !vm.recognizedText.isEmpty {
-                    Text(tr("\(vm.recognizedText.count) 字", "\(vm.recognizedText.count) chars"))
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundColor(.white.opacity(0.45))
+                } else if !vm.isLoading && vm.errorMessage == nil {
+                    if !vm.detectedBarcodes.isEmpty && !vm.recognizedText.isEmpty {
+                        Text(tr("\(vm.detectedBarcodes.count)码 · \(vm.recognizedText.count)字", "\(vm.detectedBarcodes.count) QR · \(vm.recognizedText.count) chars"))
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(.white.opacity(0.45))
+                    } else if !vm.detectedBarcodes.isEmpty {
+                        Text(tr("\(vm.detectedBarcodes.count) 个二维码", "\(vm.detectedBarcodes.count) QR"))
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(Color(red: 0.40, green: 0.86, blue: 1.0))
+                    } else if !vm.recognizedText.isEmpty {
+                        Text(tr("\(vm.recognizedText.count) 字", "\(vm.recognizedText.count) chars"))
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(.white.opacity(0.45))
+                    }
                 }
 
                 Spacer()
@@ -409,66 +508,77 @@ struct OCRSideCardView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
 
-            // 2. Editor Body (Dark Frosted Inner Well)
-            ZStack {
-                RoundedRectangle(cornerRadius: 7)
-                    .fill(editorBg)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7)
-                            .stroke(Color.white.opacity(0.08), lineWidth: 1)
-                    )
+            // 1.5 Top-Priority QR Code / Barcode Result Card(s)
+            if !vm.detectedBarcodes.isEmpty {
+                barcodeCardsSection
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 7)
+            }
 
-                DarkHUDTextEditor(text: $vm.recognizedText)
-                    .clipShape(RoundedRectangle(cornerRadius: 7))
-                    .opacity(vm.isLoading ? 0.25 : 1.0)
+            // 2. Editor Body (Dark Frosted Inner Well — gracefully compacts when screenshot is purely a QR code with no extra text)
+            if isPureBarcodeWithoutText {
+                Spacer(minLength: 0)
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 7)
+                        .fill(editorBg)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7)
+                                .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                        )
 
-                if vm.isLoading {
-                    VStack(spacing: 10) {
-                        ProgressView()
-                            .controlSize(.regular)
-                            .colorScheme(.dark)
-                        Text(vm.statusText)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(.white.opacity(0.82))
-                        Button(tr("取消", "Cancel")) {
-                            vm.cancelRunningTask()
+                    DarkHUDTextEditor(text: $vm.recognizedText)
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                        .opacity(vm.isLoading ? 0.25 : 1.0)
+
+                    if vm.isLoading {
+                        VStack(spacing: 10) {
+                            ProgressView()
+                                .controlSize(.regular)
+                                .colorScheme(.dark)
+                            Text(vm.statusText)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundColor(.white.opacity(0.82))
+                            Button(tr("取消", "Cancel")) {
+                                vm.cancelRunningTask()
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 11))
+                            .foregroundColor(.white.opacity(0.55))
                         }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 11))
-                        .foregroundColor(.white.opacity(0.55))
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 14)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(Color.black.opacity(0.65))
-                    )
-                } else if let err = vm.errorMessage {
-                    VStack(spacing: 8) {
-                        Text(err)
-                            .font(.system(size: 12))
-                            .foregroundColor(.white.opacity(0.85))
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 12)
-                        hudSecondaryButton(tr("重试", "Retry"), icon: "arrow.clockwise") {
-                            vm.runOCR()
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 14)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8)
+                                .fill(Color.black.opacity(0.65))
+                        )
+                    } else if let err = vm.errorMessage {
+                        VStack(spacing: 8) {
+                            Text(err)
+                                .font(.system(size: 12))
+                                .foregroundColor(.white.opacity(0.85))
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 12)
+                            hudSecondaryButton(tr("重试", "Retry"), icon: "arrow.clockwise") {
+                                vm.runOCR()
+                            }
                         }
-                    }
-                    .padding(14)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.72)))
-                    .padding(12)
-                } else if vm.recognizedText.isEmpty {
-                    VStack(spacing: 6) {
-                        Image(systemName: "doc.text.magnifyingglass")
-                            .font(.system(size: 22))
-                            .foregroundColor(.white.opacity(0.35))
-                        Text(tr("选区内未检测到可识别文字", "No recognizable text in selection"))
-                            .font(.system(size: 12))
-                            .foregroundColor(.white.opacity(0.5))
+                        .padding(14)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.72)))
+                        .padding(12)
+                    } else if vm.recognizedText.isEmpty {
+                        VStack(spacing: 6) {
+                            Image(systemName: "doc.text.magnifyingglass")
+                                .font(.system(size: 22))
+                                .foregroundColor(.white.opacity(0.35))
+                            Text(tr("选区内未检测到文字或二维码", "No recognizable text or QR code in selection"))
+                                .font(.system(size: 12))
+                                .foregroundColor(.white.opacity(0.5))
+                        }
                     }
                 }
+                .padding(.horizontal, 10)
             }
-            .padding(.horizontal, 10)
 
             // 2.5 Optional Collapsible Translation Result Pane (Auto ZH ⇄ EN, Apple TranslationSession + LLM)
             if vm.isTranslationVisible {
@@ -491,7 +601,7 @@ struct OCRSideCardView: View {
                     tr("翻译", "Translate"),
                     icon: "character.bubble",
                     isActive: vm.isTranslationVisible,
-                    disabled: vm.isLoading || vm.isStreamingOCR || vm.recognizedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    disabled: (vm.isLoading && vm.detectedBarcodes.isEmpty) || vm.isStreamingOCR || vm.effectivePrimaryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ) {
                     vm.toggleOrRunTranslation()
                 }
@@ -499,9 +609,9 @@ struct OCRSideCardView: View {
                 hudSecondaryButton(
                     tr("贴图", "Pin"),
                     icon: "pin.fill",
-                    disabled: vm.isLoading || vm.isStreamingOCR || vm.recognizedText.isEmpty
+                    disabled: (vm.isLoading && vm.detectedBarcodes.isEmpty) || vm.isStreamingOCR || vm.effectivePrimaryText.isEmpty
                 ) {
-                    let targetText = (vm.isTranslationVisible && !vm.translatedText.isEmpty) ? vm.translatedText : vm.recognizedText
+                    let targetText = (vm.isTranslationVisible && !vm.translatedText.isEmpty) ? vm.translatedText : vm.effectivePrimaryText
                     guard !targetText.isEmpty else { return }
                     vm.onPinText?(targetText)
                 }
@@ -518,11 +628,11 @@ struct OCRSideCardView: View {
                         .foregroundColor(.white)
                         .background(
                             RoundedRectangle(cornerRadius: 6)
-                                .fill(vm.isLoading || vm.isStreamingOCR || vm.recognizedText.isEmpty ? Color.white.opacity(0.12) : accentCyan)
+                                .fill(((vm.isLoading && vm.detectedBarcodes.isEmpty) || vm.isStreamingOCR || vm.effectivePrimaryText.isEmpty) ? Color.white.opacity(0.12) : accentCyan)
                         )
                 }
                 .buttonStyle(.plain)
-                .disabled(vm.isLoading || vm.isStreamingOCR || vm.recognizedText.isEmpty)
+                .disabled((vm.isLoading && vm.detectedBarcodes.isEmpty) || vm.isStreamingOCR || vm.effectivePrimaryText.isEmpty)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 9)
@@ -536,6 +646,164 @@ struct OCRSideCardView: View {
                 )
         )
         .environment(\.colorScheme, .dark)
+    }
+
+    // MARK: - Top-Priority QR / Barcode List Section
+
+    @ViewBuilder
+    private var barcodeCardsSection: some View {
+        let multi = vm.detectedBarcodes.count > 1
+        VStack(alignment: .leading, spacing: 6) {
+            if multi {
+                HStack(spacing: 6) {
+                    Image(systemName: "qrcode.viewfinder")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(Color(red: 0.42, green: 0.88, blue: 1.0))
+                    Text(tr("检测到 \(vm.detectedBarcodes.count) 个二维码 / 条码", "Detected \(vm.detectedBarcodes.count) QR / Barcodes"))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.86))
+                    Spacer()
+                    Button {
+                        vm.copyAllBarcodesToClipboard(autoCopied: false)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "doc.on.doc")
+                                .font(.system(size: 9.5))
+                            Text(tr("全部复制", "Copy All"))
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .foregroundColor(Color(red: 0.45, green: 0.88, blue: 1.0))
+                        .background(RoundedRectangle(cornerRadius: 4).fill(Color.cyan.opacity(0.15)))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 2)
+            }
+
+            if vm.detectedBarcodes.count <= 2 && !isPureBarcodeWithoutText {
+                VStack(spacing: 6) {
+                    ForEach(Array(vm.detectedBarcodes.enumerated()), id: \.element.id) { idx, item in
+                        barcodeItemCard(item, index: multi ? (idx + 1) : nil)
+                    }
+                }
+            } else if isPureBarcodeWithoutText {
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(spacing: 7) {
+                        ForEach(Array(vm.detectedBarcodes.enumerated()), id: \.element.id) { idx, item in
+                            barcodeItemCard(item, index: multi ? (idx + 1) : nil, lineLimit: 6)
+                        }
+                    }
+                }
+            } else {
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(spacing: 6) {
+                        ForEach(Array(vm.detectedBarcodes.enumerated()), id: \.element.id) { idx, item in
+                            barcodeItemCard(item, index: multi ? (idx + 1) : nil)
+                        }
+                    }
+                }
+                .frame(maxHeight: 165)
+            }
+        }
+    }
+
+    private func barcodeItemCard(_ item: DetectedBarcodeItem, index: Int?, lineLimit: Int = 3) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: item.isQRCode ? "qrcode" : "barcode")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(Color(red: 0.42, green: 0.88, blue: 1.0))
+
+                if let idx = index {
+                    Text("#\(idx)")
+                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                        .foregroundColor(Color(red: 0.42, green: 0.88, blue: 1.0))
+                }
+
+                Text(item.kindBadge)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.88))
+                    .lineLimit(1)
+
+                Spacer()
+
+                if let wifi = item.wifiInfo, !wifi.password.isEmpty {
+                    Button {
+                        vm.copyWifiPassword(wifi.password)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "key.fill")
+                                .font(.system(size: 9.5))
+                            Text(tr("复制密码", "Copy Key"))
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .foregroundColor(.white)
+                        .background(RoundedRectangle(cornerRadius: 4.5).fill(Color.white.opacity(0.13)))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if let url = item.openableURL {
+                    Button {
+                        vm.openBarcodeURL(url)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "arrow.up.right.square")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(tr("打开链接", "Open Link"))
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .foregroundColor(.white)
+                        .background(RoundedRectangle(cornerRadius: 4.5).fill(accentCyan))
+                    }
+                    .buttonStyle(.plain)
+                    .help(url.absoluteString)
+                }
+
+                Button {
+                    vm.copyBarcode(item)
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "doc.on.doc")
+                            .font(.system(size: 9.5))
+                        Text(tr("复制", "Copy"))
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .padding(.horizontal, 7.5)
+                    .padding(.vertical, 3)
+                    .foregroundColor(.white.opacity(0.92))
+                    .background(
+                        RoundedRectangle(cornerRadius: 4.5)
+                            .fill(item.openableURL == nil ? accentCyan.opacity(0.88) : Color.white.opacity(0.13))
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+
+            Text(item.payload)
+                .font(.system(size: 11.5, design: item.openableURL != nil ? .monospaced : .default))
+                .foregroundColor(item.openableURL != nil ? Color(red: 0.56, green: 0.90, blue: 1.0) : .white.opacity(0.93))
+                .lineLimit(lineLimit)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .help(item.payload)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 7)
+                .fill(Color(red: 0.08, green: 0.14, blue: 0.19).opacity(0.92))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7)
+                        .stroke(Color.cyan.opacity(0.28), lineWidth: 1)
+                )
+        )
     }
 
     private var translationPaneView: some View {

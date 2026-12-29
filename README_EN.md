@@ -85,8 +85,8 @@ make run
 - **Draw Live Into Your Recording**: Keep using Rectangle, Arrow, Pencil, Marker, Text, and Path Eraser tools directly inside the recording region while capturing—annotations are encoded live into the video, and deselecting a tool immediately restores mouse pass-through to underlying apps.
 - **Trim & Dual Export**: Preview recorded clips immediately, trim start/end points, and export hardware-encoded **MP4 (H.264)** or optimized **Animated GIF** (`10/15/24 FPS`, `100%/75%/50%` scaling, optional bottom playback progress bar).
 
-### 6. Dual-Engine OCR (`⌘O`) & Automatic Translation
-- **Right-Docked Dark HUD Card**: Extracting text keeps your screenshot selection open and docks an editable dark HUD card right next to it (with soft line-break merge/restore, one-click Pin, and auto-copy).
+### 6. Dual-Engine OCR, QR Code Decoding (`⌘O`) & Automatic Translation
+- **Right-Docked Dark HUD Card (OCR + QR Unified)**: Pressing `⌘O` (or clicking `OCR` on a snip or pin) keeps your selection open and docks a dark HUD card right beside it. **QR codes and barcodes are prioritized automatically at the top** (supporting multiple codes per image, tightly-cropped zero-margin recovery, dark-mode inverted QR codes, one-click **Open Link** for URLs, and **Copy Key** for Wi-Fi codes), above the editable text well with soft line-break merge/restore and one-click Pin.
 - **Dual-Engine OCR**:
   - **Native Apple Vision (Default)**: Uses the precompiled [vision_ocr.swift](scripts/vision_ocr.swift) helper for instant, 100% offline multilingual text recognition (custom `.swift` scripts also supported).
   - **OpenAI-Compatible Multimodal LLM**: Connects to any `/v1/chat/completions` vision model (OpenAI, Qwen-VL, Gemini, local **Ollama** / LM Studio, etc.) with **live SSE token streaming**, automatic Chain-of-Thought suppression (`reasoning_effort: "none"`), and automatic proxy bypass & keyless support for `localhost` / LAN servers.
