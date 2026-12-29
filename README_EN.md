@@ -10,6 +10,8 @@
     <a href="README.md">简体中文</a> · <strong>English</strong>
   </p>
   <p>
+    <a href="https://github.com/zoulux/Gecko/releases"><img src="https://img.shields.io/github/v/release/zoulux/Gecko?color=0A84FF&label=Release" alt="Latest Release" /></a>
+    <a href="https://github.com/zoulux/Gecko/releases"><img src="https://img.shields.io/github/downloads/zoulux/Gecko/total?color=30D158&label=Downloads" alt="Total Downloads" /></a>
     <img src="https://img.shields.io/badge/Platform-macOS%2015%2B%20(Apple%20Silicon)-blue" alt="Platform" />
     <img src="https://img.shields.io/badge/Language-Swift%206-orange" alt="Swift" />
     <img src="https://img.shields.io/badge/Homebrew-Cask-FBB040" alt="Homebrew" />
@@ -39,7 +41,7 @@ brew uninstall --cask gecko
 
 ### 2. Direct Download
 
-Download the latest `Gecko-v1.0.0-macos-arm64.zip` from [GitHub Releases](https://github.com/zoulux/Gecko/releases), unzip it, and open `Gecko.app` (when launched from `~/Downloads` or another folder, Gecko automatically moves itself to `/Applications/Gecko.app`).
+Download the latest `Gecko-v*-macos-arm64.zip` from [GitHub Releases](https://github.com/zoulux/Gecko/releases), unzip it, and open `Gecko.app` (when launched from `~/Downloads` or another folder, Gecko automatically moves itself to `/Applications/Gecko.app`).
 
 ### 3. Build from Source
 

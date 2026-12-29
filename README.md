@@ -10,6 +10,8 @@
     <strong>简体中文</strong> · <a href="README_EN.md">English</a>
   </p>
   <p>
+    <a href="https://github.com/zoulux/Gecko/releases"><img src="https://img.shields.io/github/v/release/zoulux/Gecko?color=0A84FF&label=Release" alt="Latest Release" /></a>
+    <a href="https://github.com/zoulux/Gecko/releases"><img src="https://img.shields.io/github/downloads/zoulux/Gecko/total?color=30D158&label=Downloads" alt="Total Downloads" /></a>
     <img src="https://img.shields.io/badge/Platform-macOS%2015%2B%20(Apple%20Silicon)-blue" alt="Platform" />
     <img src="https://img.shields.io/badge/Language-Swift%206-orange" alt="Swift" />
     <img src="https://img.shields.io/badge/Homebrew-Cask-FBB040" alt="Homebrew" />
@@ -39,7 +41,7 @@ brew uninstall --cask gecko
 
 ### 2. 下载预编译安装包
 
-前往 [GitHub Releases](https://github.com/zoulux/Gecko/releases) 下载最新的 `Gecko-v1.0.0-macos-arm64.zip`，解压后双击运行 `Gecko.app`（从「下载」等目录首次启动时会自动移入 `/Applications/Gecko.app`）。
+前往 [GitHub Releases](https://github.com/zoulux/Gecko/releases) 下载最新的 `Gecko-v*-macos-arm64.zip`，解压后双击运行 `Gecko.app`（从「下载」等目录首次启动时会自动移入 `/Applications/Gecko.app`）。
 
 ### 3. 从源码构建
 
