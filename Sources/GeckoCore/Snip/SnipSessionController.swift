@@ -52,6 +52,10 @@ public final class SnipSessionController: SnipCanvasDelegate {
     private var historyReplayIndex: Int = -1
     private var isToolbarHiddenBySpace: Bool = false
     private var transientDetectUIElementsOverride: Bool? = nil
+    private var activeCapturedDisplayID: CGDirectDisplayID?
+    private var captureGeneration: UInt64 = 0
+    private var globalMouseMonitor: Any?
+    private var localMouseMonitor: Any?
 
     private let prefs = AppPreferences.shared
 
@@ -104,7 +108,18 @@ public final class SnipSessionController: SnipCanvasDelegate {
             return
         }
 
-        // Capture z-ordered window geometry BEFORE opening Gecko's own overlay windows!
+        let initialFocusPoint: NSPoint = {
+            if mode == .customLastRegion, let lastRect = SnipHistoryStore.shared.latestRegion {
+                return NSPoint(x: lastRect.midX, y: lastRect.midY)
+            }
+            return NSEvent.mouseLocation
+        }()
+        guard let targetScreen = ScreenSnapshotService.screenContaining(globalPoint: initialFocusPoint) else {
+            PinManager.shared.setTemporarilyHiddenForSnip(false)
+            return
+        }
+
+        // Capture z-ordered window geometry BEFORE opening Gecko's own overlay window!
         let startTs = DispatchTime.now()
         let detector = WindowDetector(
             includedOwnWindowIDs: visiblePinWindowIDs,
@@ -117,18 +132,27 @@ public final class SnipSessionController: SnipCanvasDelegate {
         )
         self.launchMode = mode
         self.isSnipping = true
+        self.activeCapturedDisplayID = ScreenSnapshotService.displayID(for: targetScreen)
+        self.captureGeneration &+= 1
+        let gen = self.captureGeneration
+        self.installCrossScreenMouseMonitors()
 
         Task { @MainActor in
             do {
-                let snapshots = try await ScreenSnapshotService.captureAllDisplays(
+                let snapshot = try await ScreenSnapshotService.captureDisplay(
+                    for: targetScreen,
                     excludingProcessID: ProcessInfo.processInfo.processIdentifier,
                     includedOwnWindowIDs: visiblePinWindowIDs,
                     prefs: self.prefs
                 )
+                guard self.isSnipping, self.captureGeneration == gen else { return }
+                self.activeCapturedDisplayID = snapshot.displayID
                 let elapsedMs = (DispatchTime.now().uptimeNanoseconds - startTs.uptimeNanoseconds) / 1_000_000
-                GeckoLogger.shared.log("多屏定格采集完成: \(snapshots.count) 块屏幕, 耗时 \(elapsedMs)ms", level: .verbose, category: "Snip")
-                self.presentOverlays(with: snapshots, detector: detector, mode: mode)
+                GeckoLogger.shared.log("当前光标屏幕定格采集完成: displayID=\(snapshot.displayID), 耗时 \(elapsedMs)ms", level: .verbose, category: "Snip")
+                self.presentOverlays(with: [snapshot], detector: detector, mode: mode)
             } catch {
+                guard self.captureGeneration == gen else { return }
+                self.removeCrossScreenMouseMonitors()
                 self.isSnipping = false
                 // Fallback gracefully to zero-permission system snip if capture fails!
                 self.startZeroPermissionSystemSnip(mode: mode)
@@ -259,18 +283,10 @@ public final class SnipSessionController: SnipCanvasDelegate {
         self.transientDetectUIElementsOverride = nil
         self.cursorGlobalPoint = NSEvent.mouseLocation
         self.historyReplayIndex = SnipHistoryStore.shared.records.count
-
-        var newWindows: [SnipOverlayWindow] = []
-        var newViews: [SnipCanvasView] = []
-        for snap in snapshots {
-            let canvas = SnipCanvasView(snapshot: snap, prefs: prefs)
-            canvas.delegate = self
-            let win = SnipOverlayWindow(snapshot: snap, canvasView: canvas)
-            newWindows.append(win)
-            newViews.append(canvas)
+        if let firstSnap = snapshots.first {
+            self.activeCapturedDisplayID = firstSnap.displayID
         }
-        self.overlays = newWindows
-        self.canvasViews = newViews
+        mountOverlayWindows(for: snapshots)
 
         if mode == .customLastRegion, let lastRect = SnipHistoryStore.shared.latestRegion {
             self.selectionGlobalRect = lastRect
@@ -282,11 +298,30 @@ public final class SnipSessionController: SnipCanvasDelegate {
             updateDetectedRegion(at: cursorGlobalPoint)
         }
 
+        activateAndShowActiveOverlays()
+    }
+
+    private func mountOverlayWindows(for snapshots: [DisplaySnapshot]) {
+        tearDownOverlayWindowsOnly()
+        var newWindows: [SnipOverlayWindow] = []
+        var newViews: [SnipCanvasView] = []
+        for snap in snapshots {
+            let canvas = SnipCanvasView(snapshot: snap, prefs: prefs)
+            canvas.delegate = self
+            let win = SnipOverlayWindow(snapshot: snap, canvasView: canvas)
+            newWindows.append(win)
+            newViews.append(canvas)
+        }
+        self.overlays = newWindows
+        self.canvasViews = newViews
+    }
+
+    private func activateAndShowActiveOverlays() {
         NSApp.activate(ignoringOtherApps: true)
-        for win in newWindows {
+        for win in overlays {
             win.orderFrontRegardless()
         }
-        if let activeWin = newWindows.first(where: { $0.snapshot.screenFrame.contains(cursorGlobalPoint) }) ?? newWindows.first {
+        if let activeWin = overlays.first(where: { $0.snapshot.screenFrame.contains(cursorGlobalPoint) }) ?? overlays.first {
             activeWin.makeKeyAndOrderFront(nil)
             activeWin.makeFirstResponder(activeWin.contentView)
         }
@@ -299,6 +334,90 @@ public final class SnipSessionController: SnipCanvasDelegate {
 
         updateToolbarVisibilityAndPosition()
         refreshAllCanvases()
+    }
+
+    private func tearDownOverlayWindowsOnly() {
+        for win in overlays {
+            win.contentView = nil
+            win.orderOut(nil)
+            win.close()
+        }
+        overlays.removeAll()
+        canvasViews.removeAll()
+    }
+
+    private func installCrossScreenMouseMonitors() {
+        removeCrossScreenMouseMonitors()
+        guard NSScreen.screens.count > 1 else { return }
+
+        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved]) { [weak self] _ in
+            Task { @MainActor in
+                self?.checkCrossScreenCursorMove()
+            }
+        }
+        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved]) { [weak self] event in
+            self?.checkCrossScreenCursorMove()
+            return event
+        }
+    }
+
+    private func removeCrossScreenMouseMonitors() {
+        if let gm = globalMouseMonitor {
+            NSEvent.removeMonitor(gm)
+            globalMouseMonitor = nil
+        }
+        if let lm = localMouseMonitor {
+            NSEvent.removeMonitor(lm)
+            localMouseMonitor = nil
+        }
+    }
+
+    /// When the user moves the cursor onto a different monitor during `.detecting` phase,
+    /// immediately frees the old screen's snapshot & overlay and captures the newly entered screen!
+    private func checkCrossScreenCursorMove() {
+        guard isSnipping, sessionPhase == .detecting, case .none = dragOp else { return }
+        let mouse = NSEvent.mouseLocation
+        guard let hoveredScreen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }),
+              let hoveredID = ScreenSnapshotService.displayID(for: hoveredScreen),
+              hoveredID != activeCapturedDisplayID else {
+            return
+        }
+
+        activeCapturedDisplayID = hoveredID
+        captureGeneration &+= 1
+        let gen = captureGeneration
+
+        // Unmask & release the previous screen's CGImage + IOSurface immediately BEFORE capturing the new screen!
+        tearDownOverlayWindowsOnly()
+        detectedRegion = nil
+
+        let visiblePinWindowIDs: Set<CGWindowID> = prefs.config.hidePinsDuringSnip
+            ? []
+            : PinManager.shared.visibleCurrentGroupPinWindowIDs
+        let freshDetector = WindowDetector(
+            includedOwnWindowIDs: visiblePinWindowIDs,
+            warmUpAccessibility: prefs.config.autoDetectUIElements
+        )
+
+        Task { @MainActor in
+            guard let snap = try? await ScreenSnapshotService.captureDisplay(
+                for: hoveredScreen,
+                excludingProcessID: ProcessInfo.processInfo.processIdentifier,
+                includedOwnWindowIDs: visiblePinWindowIDs,
+                prefs: self.prefs
+            ) else {
+                return
+            }
+            guard self.isSnipping, self.captureGeneration == gen, self.sessionPhase == .detecting else { return }
+            self.windowDetector = freshDetector
+            self.activeCapturedDisplayID = snap.displayID
+            self.cursorGlobalPoint = NSEvent.mouseLocation
+            self.hierarchyDepthIndex = 0
+            self.mountOverlayWindows(for: [snap])
+            self.updateDetectedRegion(at: self.cursorGlobalPoint)
+            self.activateAndShowActiveOverlays()
+            GeckoLogger.shared.log("鼠标跨屏移动，已释放旧屏并动态截取当前屏幕: displayID=\(snap.displayID)", level: .verbose, category: "Snip")
+        }
     }
 
     public func endSnip() {
@@ -321,14 +440,17 @@ public final class SnipSessionController: SnipCanvasDelegate {
         }
         toolbarVM.isRecordingBarVisible = false
         toolbarVM.isLongShotBarVisible = false
+        removeCrossScreenMouseMonitors()
+        captureGeneration &+= 1
+        activeCapturedDisplayID = nil
+
+        toolbarWindow?.contentView = nil
         toolbarWindow?.orderOut(nil)
+        toolbarWindow?.close()
+        toolbarWindow = nil
+
         OCRResultWindowController.shared.dismissIfAttachedToSnip()
-        for win in overlays {
-            win.orderOut(nil)
-            win.close()
-        }
-        overlays.removeAll()
-        canvasViews.removeAll()
+        tearDownOverlayWindowsOnly()
         windowDetector = nil
         selectionGlobalRect = nil
         detectedRegion = nil
@@ -1131,6 +1253,24 @@ public final class SnipSessionController: SnipCanvasDelegate {
             }
             guard records.indices.contains(historyReplayIndex) else { return }
             let rec = records[historyReplayIndex]
+            if let histCG = rec.loadFullScreenCGImage() {
+                let histSnap = DisplaySnapshot(
+                    displayID: rec.displayID,
+                    screenFrame: rec.screenFrame,
+                    scaleFactor: rec.scaleFactor,
+                    cgImage: histCG,
+                    colorSpaceOption: prefs.config.magnifierColorSpace
+                )
+                activeCapturedDisplayID = rec.displayID
+                mountOverlayWindows(for: [histSnap])
+                for win in overlays {
+                    win.orderFrontRegardless()
+                }
+                if let activeWin = overlays.first {
+                    activeWin.makeKeyAndOrderFront(nil)
+                    activeWin.makeFirstResponder(activeWin.contentView)
+                }
+            }
             selectionGlobalRect = rec.selectionGlobalRect
             history.replaceAllWithoutUndo(rec.annotations)
             sessionPhase = .selected

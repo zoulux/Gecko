@@ -87,57 +87,109 @@ public enum CoordinateConverter {
     }
 }
 
+/// Zero-full-screen-copy pixel sampler for the `15×15` magnifier loupe and `C` color picker.
+/// Instead of allocating a `24~60 MB` full-screen `[UInt8]` RGBA copy on every snip, this sampler
+/// maintains a single reusable `64×64` (`16 KB`) color-space-normalized sliding tile around the cursor.
 public final class NormalizedPixelBuffer: @unchecked Sendable {
+    public static let tileSide: Int = 64
+
     public let width: Int
     public let height: Int
-    private let rgbaBytes: [UInt8]
+    private let cgImage: CGImage
+    private let targetSpace: CGColorSpace
+    private let lock = NSLock()
+
+    private var tileX: Int = -10_000
+    private var tileY: Int = -10_000
+    private var tileW: Int = 0
+    private var tileH: Int = 0
+    private var tileRGBA: [UInt8] = []
+
+    public var allocatedTileByteCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return tileRGBA.count
+    }
 
     public init(cgImage: CGImage, colorSpaceOption: MagnifierColorSpaceOption = .sRGB) {
-        let w = cgImage.width
-        let h = cgImage.height
-        self.width = w
-        self.height = h
+        self.cgImage = cgImage
+        self.width = cgImage.width
+        self.height = cgImage.height
 
-        let targetSpace: CGColorSpace? = {
-            switch colorSpaceOption {
-            case .sRGB:
-                return CGColorSpace(name: CGColorSpace.sRGB)
-            case .displayNative:
-                return cgImage.colorSpace ?? CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpace(name: CGColorSpace.sRGB)
-            }
-        }()
-
-        var buffer = [UInt8](repeating: 0, count: max(1, w * h * 4))
-        if w > 0, h > 0, let space = targetSpace {
-            buffer.withUnsafeMutableBytes { rawPtr in
-                if let baseAddress = rawPtr.baseAddress,
-                   let ctx = CGContext(
-                       data: baseAddress,
-                       width: w,
-                       height: h,
-                       bitsPerComponent: 8,
-                       bytesPerRow: w * 4,
-                       space: space,
-                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-                   ) {
-                    ctx.interpolationQuality = .none
-                    ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
-                }
-            }
+        switch colorSpaceOption {
+        case .sRGB:
+            self.targetSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        case .displayNative:
+            self.targetSpace = cgImage.colorSpace
+                ?? CGColorSpace(name: CGColorSpace.displayP3)
+                ?? CGColorSpace(name: CGColorSpace.sRGB)
+                ?? CGColorSpaceCreateDeviceRGB()
         }
-        self.rgbaBytes = buffer
     }
 
     public func pixelAt(x: Int, y: Int) -> PixelRGB {
         guard width > 0, height > 0 else { return PixelRGB(r: 0, g: 0, b: 0) }
         let clampedX = max(0, min(width - 1, x))
         let clampedY = max(0, min(height - 1, y))
-        let offset = (clampedY * width + clampedX) * 4
+
+        lock.lock()
+        defer { lock.unlock() }
+
+        if clampedX < tileX || clampedX >= tileX + tileW || clampedY < tileY || clampedY >= tileY + tileH {
+            loadTile(centeredAroundX: clampedX, y: clampedY)
+        }
+
+        guard tileW > 0, tileH > 0, !tileRGBA.isEmpty else {
+            return PixelRGB(r: 0, g: 0, b: 0)
+        }
+
+        let localX = clampedX - tileX
+        let localY = clampedY - tileY
+        let offset = (localY * Self.tileSide + localX) * 4
         return PixelRGB(
-            r: rgbaBytes[offset],
-            g: rgbaBytes[offset + 1],
-            b: rgbaBytes[offset + 2]
+            r: tileRGBA[offset],
+            g: tileRGBA[offset + 1],
+            b: tileRGBA[offset + 2]
         )
+    }
+
+    private func loadTile(centeredAroundX cx: Int, y cy: Int) {
+        let side = Self.tileSide
+        let half = side / 2
+        let tx = max(0, min(max(0, width - side), cx - half))
+        let ty = max(0, min(max(0, height - side), cy - half))
+        let tw = min(side, width - tx)
+        let th = min(side, height - ty)
+        guard tw > 0, th > 0 else { return }
+
+        guard let subImage = cgImage.cropping(to: CGRect(x: tx, y: ty, width: tw, height: th)) else {
+            return
+        }
+
+        if tileRGBA.count != side * side * 4 {
+            tileRGBA = [UInt8](repeating: 0, count: side * side * 4)
+        }
+
+        tileRGBA.withUnsafeMutableBytes { rawPtr in
+            if let baseAddress = rawPtr.baseAddress,
+               let ctx = CGContext(
+                   data: baseAddress,
+                   width: tw,
+                   height: th,
+                   bitsPerComponent: 8,
+                   bytesPerRow: side * 4,
+                   space: targetSpace,
+                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+               ) {
+                ctx.interpolationQuality = .none
+                ctx.draw(subImage, in: CGRect(x: 0, y: 0, width: tw, height: th))
+            }
+        }
+
+        tileX = tx
+        tileY = ty
+        tileW = tw
+        tileH = th
     }
 }
 
@@ -146,7 +198,6 @@ public struct DisplaySnapshot {
     public let screenFrame: NSRect
     public let scaleFactor: CGFloat
     public let cgImage: CGImage
-    public let nsImage: NSImage
     public let pixelBuffer: NormalizedPixelBuffer
 
     public init(
@@ -160,7 +211,6 @@ public struct DisplaySnapshot {
         self.screenFrame = screenFrame
         self.scaleFactor = scaleFactor
         self.cgImage = cgImage
-        self.nsImage = NSImage(cgImage: cgImage, size: screenFrame.size)
         self.pixelBuffer = NormalizedPixelBuffer(cgImage: cgImage, colorSpaceOption: colorSpaceOption)
     }
 
@@ -208,14 +258,27 @@ public enum ScreenSnapshotError: LocalizedError {
 }
 
 public enum ScreenSnapshotService {
+    public static func displayID(for screen: NSScreen) -> CGDirectDisplayID? {
+        (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)
+            .map { CGDirectDisplayID($0.uint32Value) }
+    }
+
+    public static func screenContaining(globalPoint: NSPoint) -> NSScreen? {
+        NSScreen.screens.first(where: { $0.frame.contains(globalPoint) })
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+    }
+
+    /// Captures ONLY the single display where the cursor (or target rect) currently resides,
+    /// avoiding allocating full-screen Retina buffers and overlays for idle secondary monitors.
     @MainActor
-    public static func captureAllDisplays(
+    public static func captureDisplay(
+        for targetScreen: NSScreen,
         excludingProcessID: pid_t? = nil,
         includedOwnWindowIDs: Set<CGWindowID> = [],
         prefs: AppPreferences = .shared
-    ) async throws -> [DisplaySnapshot] {
-        let screens = NSScreen.screens
-        guard !screens.isEmpty else {
+    ) async throws -> DisplaySnapshot {
+        guard let targetID = displayID(for: targetScreen) else {
             throw ScreenSnapshotError.noDisplaysFound
         }
 
@@ -226,70 +289,70 @@ public enum ScreenSnapshotService {
             throw ScreenSnapshotError.permissionDenied
         }
 
-        struct ScreenTarget: Sendable {
-            let displayID: CGDirectDisplayID
-            let frame: NSRect
-            let scale: CGFloat
-            let pixelWidth: Int
-            let pixelHeight: Int
+        guard let scDisplay = shareableContent.displays.first(where: { $0.displayID == targetID })
+            ?? shareableContent.displays.first else {
+            throw ScreenSnapshotError.noDisplaysFound
         }
 
-        let targets: [ScreenTarget] = screens.compactMap { screen in
-            guard let idNum = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
-                return nil
-            }
-            let scale = screen.backingScaleFactor
-            return ScreenTarget(
-                displayID: CGDirectDisplayID(idNum.uint32Value),
-                frame: screen.frame,
-                scale: scale,
-                pixelWidth: max(1, Int(round(screen.frame.width * scale))),
-                pixelHeight: max(1, Int(round(screen.frame.height * scale)))
-            )
-        }
-
+        let frame = targetScreen.frame
+        let scale = targetScreen.backingScaleFactor
+        let pixelWidth = max(1, Int(round(frame.width * scale)))
+        let pixelHeight = max(1, Int(round(frame.height * scale)))
         let shouldShowCursor = prefs.config.captureCursor && !prefs.config.completelyDisableCursor
         let colorSpaceOpt = prefs.config.magnifierColorSpace
 
-        var snapshots: [DisplaySnapshot] = []
-        for target in targets {
-            guard let scDisplay = shareableContent.displays.first(where: { $0.displayID == target.displayID }) else {
-                continue
+        let excludedWindows: [SCWindow]
+        if let pid = excludingProcessID {
+            excludedWindows = shareableContent.windows.filter { win in
+                win.owningApplication?.processID == pid && !includedOwnWindowIDs.contains(win.windowID)
             }
-
-            let excludedWindows: [SCWindow]
-            if let pid = excludingProcessID {
-                excludedWindows = shareableContent.windows.filter { win in
-                    win.owningApplication?.processID == pid && !includedOwnWindowIDs.contains(win.windowID)
-                }
-            } else {
-                excludedWindows = []
-            }
-
-            let filter = SCContentFilter(display: scDisplay, excludingWindows: excludedWindows)
-            let config = SCStreamConfiguration()
-            config.width = target.pixelWidth
-            config.height = target.pixelHeight
-            config.showsCursor = shouldShowCursor
-            config.scalesToFit = false
-            config.capturesAudio = false
-
-            let cgImage = try await SCScreenshotManager.captureImage(
-                contentFilter: filter,
-                configuration: config
-            )
-
-            snapshots.append(
-                DisplaySnapshot(
-                    displayID: target.displayID,
-                    screenFrame: target.frame,
-                    scaleFactor: target.scale,
-                    cgImage: cgImage,
-                    colorSpaceOption: colorSpaceOpt
-                )
-            )
+        } else {
+            excludedWindows = []
         }
 
+        let filter = SCContentFilter(display: scDisplay, excludingWindows: excludedWindows)
+        let config = SCStreamConfiguration()
+        config.width = pixelWidth
+        config.height = pixelHeight
+        config.showsCursor = shouldShowCursor
+        config.scalesToFit = false
+        config.capturesAudio = false
+
+        let cgImage = try await SCScreenshotManager.captureImage(
+            contentFilter: filter,
+            configuration: config
+        )
+
+        return DisplaySnapshot(
+            displayID: scDisplay.displayID,
+            screenFrame: frame,
+            scaleFactor: scale,
+            cgImage: cgImage,
+            colorSpaceOption: colorSpaceOpt
+        )
+    }
+
+    @MainActor
+    public static func captureAllDisplays(
+        excludingProcessID: pid_t? = nil,
+        includedOwnWindowIDs: Set<CGWindowID> = [],
+        prefs: AppPreferences = .shared
+    ) async throws -> [DisplaySnapshot] {
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else {
+            throw ScreenSnapshotError.noDisplaysFound
+        }
+        var snapshots: [DisplaySnapshot] = []
+        for screen in screens {
+            if let snap = try? await captureDisplay(
+                for: screen,
+                excludingProcessID: excludingProcessID,
+                includedOwnWindowIDs: includedOwnWindowIDs,
+                prefs: prefs
+            ) {
+                snapshots.append(snap)
+            }
+        }
         if snapshots.isEmpty {
             throw ScreenSnapshotError.noDisplaysFound
         }

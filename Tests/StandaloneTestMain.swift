@@ -1007,7 +1007,63 @@ func runAllTests() async throws {
             "setTemporarilyHiddenForSnip(false) restores PinPanel after snip finishes"
         )
 
-        print("✅ [PASS] 9/9 自动语种方向识别 (中⇄英)、系统 TranslationSession、多屏窗口/贴图探测与一图多码/紧裁/反色二维码识别测试")
+        // 5. Verify 16KB sliding-tile NormalizedPixelBuffer (zero full-screen RGBA allocation & exact 4-quadrant orientation)
+        let quadW = 320, quadH = 240
+        let quadCtx = CGContext(
+            data: nil,
+            width: quadW,
+            height: quadH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        // Note: CGContext user-space origin is bottom-left!
+        // Top-left in image (y=0..120) -> user-space y=120..240, x=0..160 (Red)
+        quadCtx.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        quadCtx.fill(CGRect(x: 0, y: 120, width: 160, height: 120))
+        // Top-right in image (y=0..120, x=160..320) -> user-space y=120..240, x=160..320 (Green)
+        quadCtx.setFillColor(red: 0, green: 1, blue: 0, alpha: 1)
+        quadCtx.fill(CGRect(x: 160, y: 120, width: 160, height: 120))
+        // Bottom-left in image (y=120..240, x=0..160) -> user-space y=0..120, x=0..160 (Blue)
+        quadCtx.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+        quadCtx.fill(CGRect(x: 0, y: 0, width: 160, height: 120))
+        // Bottom-right in image (y=120..240, x=160..320) -> user-space y=0..120, x=160..320 (Yellow)
+        quadCtx.setFillColor(red: 1, green: 1, blue: 0, alpha: 1)
+        quadCtx.fill(CGRect(x: 160, y: 0, width: 160, height: 120))
+        let quadCG = quadCtx.makeImage()!
+
+        let tileBuf = NormalizedPixelBuffer(cgImage: quadCG)
+        expect(tileBuf.allocatedTileByteCount == 0, "NormalizedPixelBuffer allocates 0 bytes up front")
+        let tl = tileBuf.pixelAt(x: 10, y: 10)
+        let trPx = tileBuf.pixelAt(x: 310, y: 10)
+        let bl = tileBuf.pixelAt(x: 10, y: 230)
+        let br = tileBuf.pixelAt(x: 310, y: 230)
+        expect(tl.r > 245 && tl.g < 10 && tl.b < 10, "Top-left tile pixel is exact Red (got \(tl.rgbString))")
+        expect(trPx.g > 245 && trPx.r < 10 && trPx.b < 10, "Top-right tile pixel is exact Green (got \(trPx.rgbString))")
+        expect(bl.b > 245 && bl.r < 10 && bl.g < 10, "Bottom-left tile pixel is exact Blue (got \(bl.rgbString))")
+        expect(br.r > 245 && br.g > 245 && br.b < 10, "Bottom-right edge tile pixel is exact Yellow (got \(br.rgbString))")
+        expect(tileBuf.allocatedTileByteCount == 64 * 64 * 4, "NormalizedPixelBuffer reuses fixed 16KB tile instead of full-image buffer")
+
+        // 6. Verify disk-backed SnipHistoryStore drops in-memory CGImage while preserving lossless reload & temp cleanup
+        SnipHistoryStore.shared.clearAll()
+        let histRec = SnipHistoryRecord(
+            displayID: 1,
+            screenFrame: NSRect(x: 0, y: 0, width: 320, height: 240),
+            scaleFactor: 1.0,
+            fullScreenCGImage: quadCG,
+            selectionGlobalRect: NSRect(x: 20, y: 20, width: 100, height: 80),
+            annotations: []
+        )
+        let spoolFileURL = histRec.imageStorage.fileURL
+        SnipHistoryStore.shared.pushRecord(histRec, maxRecords: 5)
+        SnipHistoryImageStorage.flushPendingWrites()
+        expect(histRec.imageStorage.hasReleasedInMemoryImage, "SnipHistoryImageStorage drops in-memory CGImage once spooled to disk")
+        expect(FileManager.default.fileExists(atPath: spoolFileURL.path), "History PNG exists on disk")
+        let reloadedHistCG = SnipHistoryStore.shared.records.first?.loadFullScreenCGImage()
+        expect(reloadedHistCG?.width == 320 && reloadedHistCG?.height == 240, "History CGImage reloads losslessly from disk on demand")
+
+        print("✅ [PASS] 9/9 自动语种方向识别、多屏探测、一图多码二维码识别及 16KB 放大镜/磁盘历史低内存架构测试")
     }
 
     print("\n🎉 All 9 test suites (\(passedChecks) assertions) passed!")

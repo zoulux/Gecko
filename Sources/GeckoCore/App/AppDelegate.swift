@@ -4,7 +4,7 @@ import Foundation
 import SwiftUI
 
 @MainActor
-public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     private var statusItem: NSStatusItem!
     private var helpWindow: NSWindow?
     private let prefs = AppPreferences.shared
@@ -482,6 +482,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             )
             win.title = tr("Gecko 快捷键与使用帮助", "Gecko Shortcuts & Help")
             win.isReleasedWhenClosed = false
+            win.delegate = self
             win.center()
             win.contentView = NSHostingView(rootView: InternalShortcutsReferenceView())
             helpWindow = win
@@ -489,6 +490,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         helpWindow?.title = tr("Gecko 快捷键与使用帮助", "Gecko Shortcuts & Help")
         NSApp.activate(ignoringOtherApps: true)
         helpWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        if let closing = notification.object as? NSWindow, closing === helpWindow {
+            helpWindow?.contentView = nil
+            helpWindow = nil
+        }
     }
     @objc private func menuQuit() { NSApp.terminate(nil) }
 }

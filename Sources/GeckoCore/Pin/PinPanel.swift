@@ -324,7 +324,7 @@ public final class PinPanel: NSPanel {
             attachedToolbar?.orderFrontRegardless()
         } else {
             toolbarVM.activeTool = nil
-            attachedToolbar?.orderOut(nil)
+            releaseAttachedToolbar()
         }
         pinView.needsDisplay = true
     }
@@ -573,7 +573,14 @@ public final class PinPanel: NSPanel {
     }
 
     public func hideAttachedWindows() {
+        releaseAttachedToolbar()
+    }
+
+    private func releaseAttachedToolbar() {
+        attachedToolbar?.contentView = nil
         attachedToolbar?.orderOut(nil)
+        attachedToolbar?.close()
+        attachedToolbar = nil
     }
 }
 

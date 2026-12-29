@@ -1726,13 +1726,14 @@ struct InternalShortcutsReferenceView: View {
 }
 
 @MainActor
-public final class PreferencesWindowController {
+public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     public static let shared = PreferencesWindowController()
 
     private var window: NSWindow?
     private let navState = PreferencesNavigationState()
 
-    private init() {
+    private override init() {
+        super.init()
         NotificationCenter.default.addObserver(
             forName: .geckoLanguageDidChange,
             object: nil,
@@ -1759,6 +1760,7 @@ public final class PreferencesWindowController {
             )
             win.title = tr("Gecko 首选项", "Gecko Preferences")
             win.isReleasedWhenClosed = false
+            win.delegate = self
             win.center()
             win.contentView = hosting
             self.window = win
@@ -1767,5 +1769,11 @@ public final class PreferencesWindowController {
 
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        // Release the 8-tab SwiftUI view graph and Retina window backing IOSurface when Preferences is closed!
+        window?.contentView = nil
+        window = nil
     }
 }

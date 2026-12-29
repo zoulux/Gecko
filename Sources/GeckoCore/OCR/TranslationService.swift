@@ -394,6 +394,7 @@ private final class TranslationSessionHostWindowController {
     private func finish(with result: Result<[String], Error>) {
         let cont = activeContinuation
         activeContinuation = nil
+        hostWindow?.contentView = nil
         hostWindow?.orderOut(nil)
         hostWindow?.close()
         hostWindow = nil
@@ -403,6 +404,7 @@ private final class TranslationSessionHostWindowController {
     private func cancelCurrentIfNeeded() {
         if let cont = activeContinuation {
             activeContinuation = nil
+            hostWindow?.contentView = nil
             hostWindow?.orderOut(nil)
             hostWindow?.close()
             hostWindow = nil

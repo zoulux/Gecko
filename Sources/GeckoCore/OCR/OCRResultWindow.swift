@@ -1153,6 +1153,7 @@ public final class OCRResultWindowController {
 
     public func dismiss() {
         viewModel?.cancelRunningTask()
+        panel?.contentView = nil
         panel?.orderOut(nil)
         panel?.close()
         panel = nil
