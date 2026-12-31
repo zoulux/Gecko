@@ -91,7 +91,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private func setupStatusBarItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button {
-            button.image = Self.makeSnipasteStyleTemplateIcon()
+            button.image = Self.makeGeckoTemplateIcon()
             updateStatusItemTooltip()
         }
         let menu = NSMenu()
@@ -106,60 +106,52 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         )
     }
 
-    /// Draws the monochrome macOS menu bar template icon (`18x18 pt`) using the exact geometry
-    /// of `Resources/icon.svg` (including the lifted top-right block + 22% original-slot ghost!).
+    @available(*, deprecated, renamed: "makeGeckoTemplateIcon()")
     public static func makeSnipasteStyleTemplateIcon() -> NSImage {
-        let canvasSize: CGFloat = 18.0
-        let img = NSImage(size: NSSize(width: canvasSize, height: canvasSize), flipped: true) { _ in
+        makeGeckoTemplateIcon()
+    }
+
+    /// Keep the overlapping cards and capture target legible at 18 pt.
+    public static func makeGeckoTemplateIcon() -> NSImage {
+        let img = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            ctx.setStrokeColor(NSColor.black.cgColor)
+            ctx.setFillColor(NSColor.black.cgColor)
+            ctx.setLineWidth(1.5)
+            ctx.setLineCap(.round)
+            ctx.setLineJoin(.round)
 
-            // Exact bounding box of Resources/icon.svg: X in [53.9, 204.4], Y in [33.7, 222.9]
-            // Fit height (189.2) cleanly to 15.0pt centered inside 18x18pt (Apple HIG menu bar glyph height).
-            let svgMinX: CGFloat = 53.9
-            let svgMaxX: CGFloat = 204.4
-            let svgMinY: CGFloat = 33.7
-            let svgMaxY: CGFloat = 222.9
-            let svgW = svgMaxX - svgMinX // 150.5
-            let svgH = svgMaxY - svgMinY // 189.2
+            ctx.saveGState()
+            ctx.translateBy(x: 7.5, y: 7.5)
+            ctx.rotate(by: -15 * .pi / 180)
+            ctx.addPath(CGPath(roundedRect: CGRect(x: -5.9, y: -5.1, width: 11.8, height: 10.2),
+                               cornerWidth: 2, cornerHeight: 2, transform: nil))
+            ctx.strokePath()
+            ctx.restoreGState()
 
-            let targetH: CGFloat = 15.0
-            let scale = targetH / svgH
-            let targetW = svgW * scale
-            let offsetX = (canvasSize - targetW) * 0.5
-            let offsetY = (canvasSize - targetH) * 0.5
-
-            func fillPoly(_ pts: [(CGFloat, CGFloat)], alpha: CGFloat) {
-                guard let first = pts.first else { return }
-                let path = CGMutablePath()
-                path.move(to: CGPoint(
-                    x: offsetX + (first.0 - svgMinX) * scale,
-                    y: offsetY + (first.1 - svgMinY) * scale
-                ))
-                for p in pts.dropFirst() {
-                    path.addLine(to: CGPoint(
-                        x: offsetX + (p.0 - svgMinX) * scale,
-                        y: offsetY + (p.1 - svgMinY) * scale
-                    ))
+            ctx.translateBy(x: 10, y: 10.5)
+            ctx.rotate(by: 9 * .pi / 180)
+            let card = CGRect(x: -6.5, y: -5.5, width: 13, height: 11)
+            ctx.saveGState()
+            ctx.setBlendMode(.clear)
+            ctx.addPath(CGPath(roundedRect: card.insetBy(dx: -0.8, dy: -0.8),
+                               cornerWidth: 2.8, cornerHeight: 2.8, transform: nil))
+            ctx.fillPath()
+            ctx.restoreGState()
+            ctx.addPath(CGPath(roundedRect: card, cornerWidth: 2, cornerHeight: 2, transform: nil))
+            ctx.fillPath()
+            ctx.setBlendMode(.clear)
+            ctx.setLineWidth(1.2)
+            for _ in 0..<2 {
+                for side: CGFloat in [-1, 1] {
+                    ctx.move(to: CGPoint(x: side * 2.5, y: -3.3))
+                    ctx.addLine(to: CGPoint(x: side * 4.3, y: -3.3))
+                    ctx.addLine(to: CGPoint(x: side * 4.3, y: -1.5))
+                    ctx.strokePath()
                 }
-                path.closeSubpath()
-                ctx.setFillColor(NSColor.black.withAlphaComponent(alpha).cgColor)
-                ctx.addPath(path)
-                ctx.fillPath()
+                ctx.rotate(by: .pi)
             }
-
-            // 1. 左上方块
-            fillPoly([(53.9, 47.5), (114.1, 47.5), (114.1, 113.7), (53.9, 113.7)], alpha: 1.0)
-            // 2. 左下切角块
-            fillPoly([(53.9, 124.9), (114.1, 124.9), (114.1, 162.7), (53.9, 222.9)], alpha: 1.0)
-            // 3. 右下切角块
-            fillPoly([(126.1, 124.9), (186.3, 124.9), (186.3, 222.9), (126.1, 162.7)], alpha: 1.0)
-            // 4. 右上原位残影 (22% alpha)
-            fillPoly([(126.1, 47.5), (186.3, 47.5), (186.3, 113.7), (126.1, 113.7)], alpha: 0.22)
-            // 5. 悬浮阴影 (16% alpha)
-            fillPoly([(144.2, 38.9), (204.4, 38.9), (204.4, 105.1), (144.2, 105.1)], alpha: 0.16)
-            // 6. 右上抬起的方块 (100% alpha)
-            fillPoly([(139.9, 33.7), (200.1, 33.7), (200.1, 100.0), (139.9, 100.0)], alpha: 1.0)
-
+            ctx.fillEllipse(in: CGRect(x: -1.45, y: -1.45, width: 2.9, height: 2.9))
             return true
         }
         img.isTemplate = true

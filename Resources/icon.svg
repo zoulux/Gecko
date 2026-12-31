@@ -1,14 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
-  <!-- 蓝：左上方块 -->
-  <polygon points="53.9,47.5 114.1,47.5 114.1,113.7 53.9,113.7" fill="#4f90ff"/>
-  <!-- 红：左下切角块 -->
-  <polygon points="53.9,124.9 114.1,124.9 114.1,162.7 53.9,222.9" fill="#e84343"/>
-  <!-- 绿：右下切角块 -->
-  <polygon points="126.1,124.9 186.3,124.9 186.3,222.9 126.1,162.7" fill="#82c341"/>
-  <!-- 黄色原位残影 -->
-  <polygon points="126.1,47.5 186.3,47.5 186.3,113.7 126.1,113.7" fill="#ffc700" opacity="0.22"/>
-  <!-- 悬浮阴影 -->
-  <polygon points="144.2,38.9 204.4,38.9 204.4,105.1 144.2,105.1" fill="#1f2937" opacity="0.16"/>
-  <!-- 黄：抬起的方块 -->
-  <polygon points="139.9,33.7 200.1,33.7 200.1,100 139.9,100" fill="#ffc700"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256">
+<defs>
+<clipPath id="tile"><path d="M128 20 C169 20 190 18 208 28 Q228 39 233 65 C237 86 237 170 233 191 Q228 217 208 228 C190 238 169 236 128 236 C87 236 66 238 48 228 Q28 217 23 191 C19 170 19 86 23 65 Q28 39 48 28 C66 18 87 20 128 20Z"/></clipPath>
+<filter id="shadow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="4"/></filter>
+<linearGradient id="g0" x1="0" y1="0" x2=".35" y2="1"><stop offset="0" stop-color="#ba92ff"/><stop offset="0.5" stop-color="#7756ef"/><stop offset="1" stop-color="#4322ae"/></linearGradient>
+<linearGradient id="g1" x1="0" y1="0" x2=".35" y2="1"><stop offset="0" stop-color="#ffa4df"/><stop offset="1" stop-color="#fb65aa"/></linearGradient>
+<linearGradient id="g2" x1="0" y1="0" x2=".35" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#dfeaff"/></linearGradient>
+</defs>
+<path d="M128 20 C169 20 190 18 208 28 Q228 39 233 65 C237 86 237 170 233 191 Q228 217 208 228 C190 238 169 236 128 236 C87 236 66 238 48 228 Q28 217 23 191 C19 170 19 86 23 65 Q28 39 48 28 C66 18 87 20 128 20Z" transform="translate(0 5)" filter="url(#shadow)" opacity=".22"/>
+<g clip-path="url(#tile)">
+<path d="M128 20 C169 20 190 18 208 28 Q228 39 233 65 C237 86 237 170 233 191 Q228 217 208 228 C190 238 169 236 128 236 C87 236 66 238 48 228 Q28 217 23 191 C19 170 19 86 23 65 Q28 39 48 28 C66 18 87 20 128 20Z" fill="url(#g0)"/>
+
+<g transform="rotate(-15 123 128)">
+<rect x="55" y="62" width="134" height="118" rx="24" fill="url(#g1)" stroke="#ffc1df" stroke-width="2"/>
+</g>
+<g transform="rotate(9 138 142)">
+<rect x="71" y="91" width="134" height="116" rx="24" fill="#2e0d81" opacity=".48" filter="url(#shadow)"/>
+<rect x="71" y="84" width="134" height="116" rx="24" fill="url(#g2)"/>
+<path d="M99 130V118Q99 111 106 111H123M153 111H170Q177 111 177 118V130M177 154V166Q177 173 170 173H153M123 173H106Q99 173 99 166V154" fill="none" stroke="#633be3" stroke-width="10" stroke-linecap="round"/>
+<circle cx="138" cy="142" r="13" fill="#754bf3"/></g>
+<path d="M128 20 C169 20 190 18 208 28 Q228 39 233 65 C237 86 237 170 233 191 Q228 217 208 228 C190 238 169 236 128 236 C87 236 66 238 48 228 Q28 217 23 191 C19 170 19 86 23 65 Q28 39 48 28 C66 18 87 20 128 20Z" fill="none" stroke="white" stroke-opacity=".23" stroke-width="3"/>
+</g></svg>
