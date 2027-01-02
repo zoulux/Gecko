@@ -162,3 +162,5 @@ translationDefaultDirection: "auto" # Auto-detects source & translates into acti
 ## License
 
 Released under the [MITNC-1.0 (MIT + NO CLAUDE License 1.0)](LICENSE).
+
+**Community** · [LINUX DO](https://linux.do/)

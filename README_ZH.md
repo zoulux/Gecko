@@ -181,3 +181,5 @@ Gecko/
 ## 许可协议
 
 本项目采用 [MITNC-1.0 (MIT + NO CLAUDE License 1.0)](LICENSE) 协议发布。
+
+**发布社区** · [LINUX DO](https://linux.do/)
